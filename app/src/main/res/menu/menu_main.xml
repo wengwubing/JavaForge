@@ -19,6 +19,9 @@
         android:id="@+id/action_paste"
         android:title="粘贴" />
     <item
+        android:id="@+id/action_export_dir"
+        android:title="导出当前文件夹到手机存储 Download/JavaForge" />
+    <item
         android:id="@+id/action_refresh"
         android:title="刷新" />
     <item android:title="排序">

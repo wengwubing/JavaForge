@@ -137,6 +137,21 @@
                 android:id="@+id/btn_fold"
                 style="@style/BarButton"
                 android:text="折叠/展开" />
+
+            <TextView
+                android:id="@+id/btn_complete"
+                style="@style/BarButton"
+                android:text="补全" />
+
+            <TextView
+                android:id="@+id/btn_cleanimp"
+                style="@style/BarButton"
+                android:text="清理 import" />
+
+            <TextView
+                android:id="@+id/btn_find"
+                style="@style/BarButton"
+                android:text="查找替换" />
         </LinearLayout>
     </HorizontalScrollView>
 

@@ -10,6 +10,9 @@
         android:id="@+id/file_cut"
         android:title="剪切" />
     <item
+        android:id="@+id/file_export"
+        android:title="导出到手机存储 Download/JavaForge" />
+    <item
         android:id="@+id/file_delete"
         android:title="删除" />
     <item
