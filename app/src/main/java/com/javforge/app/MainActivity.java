@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     private boolean usePrivateRoot = true;
     private boolean showHidden = false;
     private boolean pendingStorageSwitch = false;
+    private File pendingExport = null;
     private int sortMode = 0; // 0 名称，1 修改时间，2 大小
 
     private File rootDir;
@@ -158,6 +159,11 @@ public class MainActivity extends Activity {
                 switchRoot();
                 return;
             }
+        }
+        if (pendingExport != null && hasStorageAccess()) {
+            File src = pendingExport;
+            pendingExport = null;
+            exportItem(src);
         }
         if (currentDir != null) {
             refresh();
@@ -456,6 +462,8 @@ public class MainActivity extends Activity {
                 dialogNewDir();
             } else if (id == R.id.action_paste) {
                 pasteClipboard();
+            } else if (id == R.id.action_export_dir) {
+                exportCurrentDir();
             } else if (id == R.id.action_refresh) {
                 refresh();
             } else if (id == R.id.sort_name) {
@@ -484,15 +492,25 @@ public class MainActivity extends Activity {
 
     private void showAbout() {
         new AlertDialog.Builder(this)
-                .setTitle("关于 JavaForge 1.1.0")
+                .setTitle("关于 JavaForge 1.3.0")
                 .setMessage("一个能写代码的安卓文件管理器。\n\n"
                         + "• 文件管理：浏览 / 新建 / 重命名 / 复制 / 移动 / 删除\n"
-                        + "• 代码编辑器：行号、Java 语法高亮、撤销重做、自动换行\n"
+                        + "• 代码编辑器：行号、Java 语法高亮、撤销重做、自动换行、语法提示、补全 import、代码块折叠\n"
                         + "• 项目：新建项目（project.json + src/ + libs/），或从 Git 克隆公开仓库（纯 Java 实现，无需 git 命令）\n"
                         + "• 多文件编译：一次编译 src/ 下全部 .java，并自动寻找含 main 的主类运行\n"
                         + "• 依赖导入：把 Maven 坐标或直链 URL 的 jar 下载到 libs/，编译时自动加入 classpath\n"
+                        + "• IDE 级代码补全（1.3.0 新增）：输入 . 或类名/变量名前缀自动弹出候选（成员方法带参数签名、字段、关键字、局部变量、项目类、库类），"
+                        + "选类候选自动补 import；工具栏「补全」可手动弹出；「清理 import」删除 java.lang / 同包 / 重复 / 被通配符覆盖等多余 import；"
+                        + "「查找替换」支持查找下一个与全部替换\n"
+                        + "• 导出到外部存储（1.3.0 新增）：主菜单「导出当前文件夹」或长按文件/文件夹「导出到手机存储」→ Download/JavaForge/\n"
+                        + "• import 判定修复（1.3.0）：同包类、通配符 import 覆盖、本文件声明、泛型类型参数、java.lang 自动免 import；支持返回类型/注解/方法引用等写法\n"
+                        + "• Gradle 9 兼容（1.3.0）：正确解析 wrapper 9.8.0；支持 settings.gradle.kts 仓库、Kotlin DSL 简写插件、gradle/libs.versions.toml 版本目录（libs.xxx / libs.bundles.xxx）、Java 17 toolchain 告警\n"
+                        + "• Gradle 兼容编译（1.2.0）：识别 Gradle 工程，读取 gradle-wrapper.properties 版本、settings.gradle 多模块 include、"
+                        + "build.gradle 的 java / java-library / application 插件、sourceSets、mainClassName 与 Maven 依赖（含 POM 传递依赖），"
+                        + "自动下载依赖 jar 到 libs/ 后用内置 ECJ（Java 8）+ D8 编译运行\n"
                         + "• 编译内核：ECJ（Java 8 语法，lambda/Stream 支持）+ D8（Gradle 同款 dexer，可脱糖 lambda），失败时回退 dx\n\n"
-                        + "说明：Gradle 构建系统无法在手机整机内嵌运行，这里用 Gradle 同款 D8 来完成 dex 转换；"
+                        + "说明：Gradle 兼容模式不下载也不执行 Gradle 发行包与 gradlew，不运行 Groovy/Kotlin 脚本逻辑，"
+                        + "不支持 com.android.application / library 插件工程（App 内没有 AGP 与 Android SDK，无法构建 APK）；"
                         + "第三方库（例如 Mindustry 模组依赖的游戏本体 jar）可用于编译校验，但 App 不能运行依赖游戏环境的模组。")
                 .setPositiveButton("知道了", null)
                 .show();
@@ -759,7 +777,7 @@ public class MainActivity extends Activity {
                 conn.setInstanceFollowRedirects(true);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(120000);
-                conn.setRequestProperty("User-Agent", "JavaForge/1.1.0");
+                conn.setRequestProperty("User-Agent", "JavaForge/1.3.0");
                 int code = conn.getResponseCode();
                 if (code != 200) {
                     throw new IOException("HTTP " + code + "（404 表示坐标或地址不存在）");
@@ -931,6 +949,8 @@ public class MainActivity extends Activity {
                 clipboard = e.file;
                 clipboardCut = true;
                 toast("已剪切「" + e.name + "」，进入目标目录后点右上角 ⋮ 粘贴");
+            } else if (id == R.id.file_export) {
+                exportItem(e.file);
             } else if (id == R.id.file_delete) {
                 confirmDelete(e);
             } else if (id == R.id.file_props) {
@@ -939,6 +959,123 @@ public class MainActivity extends Activity {
             return true;
         });
         pm.show();
+    }
+
+    // ------------------------- 导出到手机存储（Download/JavaForge） -------------------------
+
+    private File exportBaseDir() {
+        return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JavaForge");
+    }
+
+    private void exportCurrentDir() {
+        if (currentDir == null) {
+            return;
+        }
+        if (!usePrivateRoot && currentDir.equals(rootDir)) {
+            toast("请先进入要导出的文件夹，再点导出（避免一次复制整个内部存储）");
+            return;
+        }
+        File src = currentDir;
+        if (usePrivateRoot && currentDir.equals(rootDir)) {
+            // 私有目录根：导出整个 workspace，目标名固定 workspace
+            exportItem(src);
+        } else {
+            exportItem(src);
+        }
+    }
+
+    private void exportItem(final File src) {
+        if (src == null || !src.exists()) {
+            toast("要导出的文件不存在");
+            return;
+        }
+        if (!hasStorageAccess()) {
+            pendingExport = src;
+            new AlertDialog.Builder(this)
+                    .setTitle("导出需要「所有文件访问权限」")
+                    .setMessage("导出到手机存储的 Download/JavaForge 需要读写共享存储。\n请在接下来的系统设置页里打开 JavaForge 的「允许访问所有文件」开关，返回后会自动继续导出。\n\n（如果只是想导出到应用自己的外部目录，也可以先切到「私有目录」再导出到内部存储）")
+                    .setPositiveButton("去授权", (d, w) -> requestStorageAccess())
+                    .setNegativeButton("取消", (d, w) -> pendingExport = null)
+                    .show();
+            return;
+        }
+        final File base = exportBaseDir();
+        String name = src.getName();
+        if (name == null || name.isEmpty()) {
+            name = "export";
+        }
+        final File dst = new File(base, name);
+        if (dst.exists()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("目标已存在")
+                    .setMessage("Download/JavaForge/" + name + " 已存在，是否覆盖？")
+                    .setPositiveButton("覆盖", (d, w) -> doExport(src, base, dst))
+                    .setNegativeButton("取消", null)
+                    .show();
+        } else {
+            doExport(src, base, dst);
+        }
+    }
+
+    private void doExport(final File src, final File base, final File dst) {
+        toast("正在导出「" + src.getName() + "」…");
+        new Thread(() -> {
+            boolean ok = false;
+            String err = null;
+            long copied = 0;
+            try {
+                if (!base.exists() && !base.mkdirs()) {
+                    throw new IOException("无法创建目录 " + base.getAbsolutePath());
+                }
+                if (dst.exists()) {
+                    if (!FileUtils.deleteRecursive(dst)) {
+                        throw new IOException("无法删除旧文件 " + dst.getAbsolutePath());
+                    }
+                }
+                ok = FileUtils.copyRecursive(src, dst);
+                if (!ok) {
+                    err = "复制失败（可能是权限不足或磁盘已满）";
+                } else {
+                    copied = sizeOf(dst);
+                }
+            } catch (Throwable t) {
+                err = t.getMessage() == null ? t.toString() : t.getMessage();
+            }
+            final boolean fOk = ok;
+            final String fErr = err;
+            final long fCopied = copied;
+            ui.post(() -> {
+                if (fOk) {
+                    String msg = "已导出到 Download/JavaForge/" + dst.getName()
+                            + (src.isDirectory() ? "（文件夹，" + humanSize(fCopied) + "）" : "（" + humanSize(fCopied) + "）");
+                    toast(msg);
+                    appendOutIfEditorOpen(msg);
+                } else {
+                    toast("导出失败：" + fErr);
+                }
+            });
+        }, "export").start();
+    }
+
+    private void appendOutIfEditorOpen(String msg) {
+        // 无需修改编辑器；保留钩子避免后续扩展
+    }
+
+    private static long sizeOf(File f) {
+        if (f == null || !f.exists()) return 0;
+        if (f.isFile()) return f.length();
+        long total = 0;
+        File[] list = f.listFiles();
+        if (list != null) {
+            for (File c : list) total += sizeOf(c);
+        }
+        return total;
+    }
+
+    private static String humanSize(long n) {
+        if (n < 1024) return n + " B";
+        if (n < 1024L * 1024) return String.format(Locale.ROOT, "%.1f KB", n / 1024.0);
+        return String.format(Locale.ROOT, "%.2f MB", n / 1024.0 / 1024.0);
     }
 
     private void doRename(FileEntry e) {
