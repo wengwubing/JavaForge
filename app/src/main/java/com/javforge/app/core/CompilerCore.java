@@ -195,6 +195,22 @@ public final class CompilerCore {
      */
     public static Result buildProject(File projectRoot, File currentFile, File stubsJar, File buildBase,
                                       LoaderProvider loaders) {
+        return buildInternal(projectRoot, currentFile, stubsJar, buildBase, loaders, null, null, null);
+    }
+
+    /**
+     * Gradle 兼容编译：源码目录与主类由 GradleSupport 解析 build.gradle 得到，
+     * 其余流程（ECJ Java 8 编译 + D8/dx 转 dex + 主类候选）与普通项目完全一致。
+     */
+    public static Result buildGradleProject(File projectRoot, File currentFile, File stubsJar, File buildBase,
+                                            LoaderProvider loaders, List<File> sourceRoots, String mainClass,
+                                            String projectName) {
+        return buildInternal(projectRoot, currentFile, stubsJar, buildBase, loaders, sourceRoots, mainClass, projectName);
+    }
+
+    private static Result buildInternal(File projectRoot, File currentFile, File stubsJar, File buildBase,
+                                        LoaderProvider loaders, List<File> gradleSourceRoots, String gradleMainClass,
+                                        String gradleProjectName) {
         Result r = new Result();
         r.projectRoot = projectRoot == null ? "" : projectRoot.getAbsolutePath();
         if (stubsJar == null || !stubsJar.isFile()) {
@@ -225,15 +241,43 @@ public final class CompilerCore {
 
         // ---- 收集源文件与依赖 jar ----
         List<File> sources = new ArrayList<File>();
-        collectFiles(sourceRoot, ".java", sources, MAX_SOURCES);
+        if (gradleSourceRoots != null) {
+            r.projectName = gradleProjectName == null || gradleProjectName.isEmpty() ? projectRoot.getName() : gradleProjectName;
+            mainFromCfg = gradleMainClass == null ? "" : gradleMainClass;
+            Set<String> seen = new HashSet<String>();
+            for (File root : gradleSourceRoots) {
+                List<File> tmp = new ArrayList<File>();
+                collectFiles(root, ".java", tmp, MAX_SOURCES);
+                for (File f : tmp) {
+                    String key;
+                    try {
+                        key = f.getCanonicalPath();
+                    } catch (IOException e) {
+                        key = f.getAbsolutePath();
+                    }
+                    if (seen.add(key) && sources.size() < MAX_SOURCES) {
+                        sources.add(f);
+                    }
+                }
+            }
+        } else {
+            collectFiles(sourceRoot, ".java", sources, MAX_SOURCES);
+        }
         if (sources.isEmpty()) {
             r.ok = false;
-            r.log = "没有找到 .java 源文件（源码目录：" + sourceRoot.getAbsolutePath() + "）";
+            r.log = gradleSourceRoots != null
+                    ? "没有找到 .java 源文件（Gradle 模块源码目录均为空）"
+                    : "没有找到 .java 源文件（源码目录：" + sourceRoot.getAbsolutePath() + "）";
             return r;
         }
         List<File> libs = new ArrayList<File>();
         if (libsRoot.isDirectory()) {
             collectFiles(libsRoot, ".jar", libs, 200);
+        } else {
+            File fallbackLibs = new File(projectRoot, "libs");
+            if (!fallbackLibs.equals(libsRoot) && fallbackLibs.isDirectory()) {
+                collectFiles(fallbackLibs, ".jar", libs, 200);
+            }
         }
         r.sourceCount = sources.size();
         r.libCount = libs.size();
