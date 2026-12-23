@@ -16,6 +16,7 @@ import android.widget.Toast;
 import com.javforge.app.core.CompilerCore;
 import com.javforge.app.core.FileUtils;
 import com.javforge.app.core.Folding;
+import com.javforge.app.core.GradleSupport;
 import com.javforge.app.core.ImportHelper;
 import com.javforge.app.core.JavaCompiler;
 import com.javforge.app.core.JavaLint;
@@ -82,6 +83,7 @@ public class EditorActivity extends Activity {
 
     private File file;
     private File projectDir;
+    private String gradleLabel = "";
     private JavaCompiler compiler;
     private String lastSavedText = "";
     private String lastSnapshot = "";
@@ -127,7 +129,13 @@ public class EditorActivity extends Activity {
         compiler = new JavaCompiler(this);
         projectDir = JavaCompiler.findProjectRoot(file);
         if (projectDir == null) {
-            projectDir = file.getParentFile();
+            // 没有 project.json 时，向上找 Gradle 工程根（settings.gradle / gradlew / build.gradle）
+            File gradleRoot = findGradleRoot(file);
+            projectDir = gradleRoot != null ? gradleRoot : file.getParentFile();
+        }
+        gradleLabel = GradleSupport.quickLabel(projectDir);
+        if (gradleLabel == null) {
+            gradleLabel = "";
         }
 
         editor = findViewById(R.id.editor);
@@ -319,7 +327,80 @@ public class EditorActivity extends Activity {
         boolean dirty = !editor.getCodeText().equals(lastSavedText);
         tvName.setText(file.getName() + (dirty ? " *" : "") + (editor.isFolded() ? "（已折叠 " + editor.getFoldedCount() + " 处）" : ""));
         tvStatus.setText((dirty ? "已修改 · 未保存" : "已保存 · UTF-8") + " · " + FileUtils.formatSize(file.length())
-                + (new File(projectDir, JavaCompiler.PROJECT_FILE).isFile() ? " · 项目" : ""));
+                + (new File(projectDir, JavaCompiler.PROJECT_FILE).isFile() ? " · 项目" : "")
+                + (gradleLabel.isEmpty() ? "" : " · " + gradleLabel));
+    }
+
+    /** 从当前文件向上最多 8 层找 Gradle 工程根：优先含 settings.gradle(.kts) / gradlew 的目录，否则最近的 build.gradle 目录 */
+    private static File findGradleRoot(File f) {
+        File cur = f == null ? null : f.getParentFile();
+        File nearestBuild = null;
+        for (int i = 0; i < 8 && cur != null; i++) {
+            if (new File(cur, "settings.gradle").isFile() || new File(cur, "settings.gradle.kts").isFile()
+                    || new File(cur, "gradlew").isFile()) {
+                return cur;
+            }
+            if (nearestBuild == null && (new File(cur, "build.gradle").isFile() || new File(cur, "build.gradle.kts").isFile())) {
+                nearestBuild = cur;
+            }
+            cur = cur.getParentFile();
+        }
+        return nearestBuild;
+    }
+
+    private void workerLog(String s) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                appendOut(s);
+            }
+        });
+    }
+
+    /** 在构建线程执行：Gradle 工程走 GradleSupport 解析 + 依赖下载 + 兼容编译，其余走原 buildProject */
+    private CompilerCore.Result buildInWorker(File pdir, File curFile) {
+        if (!GradleSupport.isGradleProject(pdir)) {
+            return compiler.buildProject(pdir, curFile);
+        }
+        final GradleSupport.Progress pg = new GradleSupport.Progress() {
+            @Override
+            public void onProgress(String message) {
+                workerLog("[Gradle] " + message + "\n");
+            }
+        };
+        GradleSupport.Project gp = GradleSupport.parse(pdir, pg);
+        for (String note : gp.notes) {
+            workerLog("[Gradle] " + note + "\n");
+        }
+        if (!gp.hasJavaSource()) {
+            CompilerCore.Result r = new CompilerCore.Result();
+            r.ok = false;
+            r.log = "Gradle 兼容构建失败：没有可编译的 Java 源码目录。\n"
+                    + (gp.androidOnly ? "该项目只包含 Android 插件模块（com.android.application / library），App 内没有 AGP 与 Android SDK，无法构建 APK。" : "")
+                    + "请检查 settings.gradle 的 include、build.gradle 的 java 插件与 sourceSets。";
+            return r;
+        }
+        int declared = 0;
+        for (GradleSupport.Module m : gp.buildable) {
+            declared += m.deps.size();
+        }
+        workerLog("[Gradle] 可编译模块 " + gp.buildable.size() + " 个 · 源码目录 " + gp.sourceDirs.size()
+                + " 个 · 声明的 Maven 依赖 " + declared + " 个\n");
+        File libsDir = new File(pdir, "libs");
+        List<File> resolved = GradleSupport.resolveDependencies(gp, libsDir, pg);
+        workerLog("[Gradle] 依赖就绪：" + resolved.size() + " 个 jar（位于项目 libs/）\n");
+        if (!gp.resolveErrors.isEmpty()) {
+            CompilerCore.Result r = new CompilerCore.Result();
+            r.ok = false;
+            StringBuilder sb = new StringBuilder("Gradle 兼容构建失败：以下依赖下载失败\n");
+            for (String e : gp.resolveErrors) {
+                sb.append("  ").append(e).append("\n");
+            }
+            sb.append("请检查网络连接、依赖坐标/版本是否正确，或 build.gradle 里是否声明了可访问的 maven { url ... } 仓库。");
+            r.log = sb.toString();
+            return r;
+        }
+        return compiler.buildGradleProject(pdir, curFile, gp.sourceDirs, gp.mainClass);
     }
 
     @Override
@@ -696,7 +777,7 @@ public class EditorActivity extends Activity {
             public void run() {
                 CompilerCore.Result r;
                 try {
-                    r = compiler.buildProject(pdir, curFile);
+                    r = buildInWorker(pdir, curFile);
                 } catch (Throwable t) {
                     r = new CompilerCore.Result();
                     r.ok = false;
