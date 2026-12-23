@@ -1,8 +1,5 @@
 name: Sync v1.3.0 source
-on:
-  push:
-    paths:
-      - '.github/workflows/sync-source.yml'
+on: push
 permissions:
   contents: write
 jobs:
