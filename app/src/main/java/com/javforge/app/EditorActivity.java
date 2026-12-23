@@ -3,12 +3,23 @@ package com.javforge.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -18,6 +29,7 @@ import com.javforge.app.core.FileUtils;
 import com.javforge.app.core.Folding;
 import com.javforge.app.core.GradleSupport;
 import com.javforge.app.core.ImportHelper;
+import com.javforge.app.core.JavaCompletion;
 import com.javforge.app.core.JavaCompiler;
 import com.javforge.app.core.JavaLint;
 import com.javforge.app.ui.CodeEditText;
@@ -31,10 +43,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -65,8 +80,30 @@ public class EditorActivity extends Activity {
     private Map<String, List<String>> classIndex;
     private boolean indexBuilding = false;
     private boolean pendingImportDialog = false;
+    private boolean pendingCleanDialog = false;
     private List<JavaLint.Issue> lastIssues = new ArrayList<JavaLint.Issue>();
     private List<ImportHelper.Missing> lastMissing = new ArrayList<ImportHelper.Missing>();
+    private List<ImportHelper.Unnecessary> lastUnnecessary = new ArrayList<ImportHelper.Unnecessary>();
+
+    // ---- IDE 级别代码补全状态 ----
+    private JavaCompletion.MemberIndex memberIndex;
+    private final Set<String> projectFqns = new HashSet<String>();
+    private PopupWindow compPopup;
+    private ListView compList;
+    private List<JavaCompletion.Candidate> compCandidates = new ArrayList<JavaCompletion.Candidate>();
+    private int compReplaceStart = 0;
+    private int compReplaceEnd = 0;
+    private boolean compApplying = false;
+    private final Runnable completionTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!loading && !compApplying && editor != null && !editor.isFolded()) {
+                if (shouldAutoComplete()) {
+                    showCompletion(false);
+                }
+            }
+        }
+    };
 
     private final Runnable analyzeTask = new Runnable() {
         @Override
@@ -188,6 +225,12 @@ public class EditorActivity extends Activity {
                     ui.removeCallbacks(snapshotTask);
                     ui.postDelayed(snapshotTask, 600);
                     scheduleAnalyze();
+                    if (!compApplying) {
+                        ui.removeCallbacks(completionTask);
+                        ui.postDelayed(completionTask, 320);
+                    }
+                } else {
+                    hideCompletion();
                 }
                 updateTitle();
             }
@@ -223,10 +266,18 @@ public class EditorActivity extends Activity {
             btnWrap.setText(wrap ? "换行:开" : "换行:关");
         });
 
-        // ---- IDE 辅助功能：语法检查 / 补全 import / 代码块折叠 ----
+        // ---- IDE 辅助功能：语法检查 / 补全 import / 代码块折叠 / 代码补全 / 查找替换 ----
         findViewById(R.id.btn_lint).setOnClickListener(v -> runLintAndShow());
         findViewById(R.id.btn_import).setOnClickListener(v -> completeImports());
         findViewById(R.id.btn_fold).setOnClickListener(v -> toggleFoldAtCursor());
+        findViewById(R.id.btn_complete).setOnClickListener(v -> showCompletion(true));
+        findViewById(R.id.btn_cleanimp).setOnClickListener(v -> cleanImports());
+        findViewById(R.id.btn_find).setOnClickListener(v -> showFindReplace());
+        editor.setOnSelectionChangedListener(() -> {
+            if (!loading && !compApplying) {
+                hideCompletion();
+            }
+        });
         tvDiag.setOnClickListener(v -> showDiagDetails());
         editor.setOnFoldTapListener(origLine -> {
             if (!editor.toggleFoldAt(origLine)) {
@@ -493,9 +544,12 @@ public class EditorActivity extends Activity {
         editor.setLintLines(lines);
 
         if (classIndex != null) {
-            lastMissing = ImportHelper.findMissing(code, classIndex);
+            ImportHelper.Context ctx = codeContext(code);
+            lastMissing = ImportHelper.findMissing(code, classIndex, ctx);
+            lastUnnecessary = ImportHelper.findUnnecessaryImports(code, ctx);
         } else {
             lastMissing = new ArrayList<ImportHelper.Missing>();
+            lastUnnecessary = new ArrayList<ImportHelper.Unnecessary>();
             startIndexBuild();
         }
 
@@ -521,6 +575,12 @@ public class EditorActivity extends Activity {
                 sb.append(" …");
             }
             sb.append("（点此补全）");
+        }
+        if (lastUnnecessary != null && !lastUnnecessary.isEmpty()) {
+            if (sb.length() > 0) {
+                sb.append("   |   ");
+            }
+            sb.append("可清理 ").append(lastUnnecessary.size()).append(" 个多余 import");
         }
         if (sb.length() == 0) {
             tvDiag.setVisibility(View.GONE);
@@ -564,8 +624,11 @@ public class EditorActivity extends Activity {
         indexBuilding = true;
         final File stubs = new File(getFilesDir(), "runtime/core-stubs.jar");
         final List<File> jars = new ArrayList<File>();
+        final List<File> sourceRoots = new ArrayList<File>();
+        String srcRel = "src";
         try {
             CompilerCore.Config cfg = CompilerCore.readConfig(projectDir);
+            srcRel = cfg.source;
             File libsDir = new File(projectDir, cfg.libs);
             File[] fs = libsDir.isDirectory() ? libsDir.listFiles() : null;
             if (fs != null) {
@@ -577,26 +640,60 @@ public class EditorActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        try {
+            File s1 = new File(projectDir, srcRel);
+            if (s1.isDirectory()) sourceRoots.add(s1);
+            File s2 = new File(projectDir, "app/src/main/java");
+            if (s2.isDirectory() && !sourceRoots.contains(s2)) sourceRoots.add(s2);
+            File s3 = new File(projectDir, "src/main/java");
+            if (s3.isDirectory() && !sourceRoots.contains(s3)) sourceRoots.add(s3);
+            if (sourceRoots.isEmpty() && projectDir != null && projectDir.isDirectory()) {
+                sourceRoots.add(projectDir); // 单文件/平铺目录工程：扫描当前目录下的 .java
+            }
+            if (file != null && file.getParentFile() != null) {
+                File fp = file.getParentFile();
+                boolean covered = false;
+                for (File r : sourceRoots) {
+                    if (fp.getAbsolutePath().startsWith(r.getAbsolutePath())) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (!covered) sourceRoots.add(fp);
+            }
+        } catch (Throwable ignored) {
+        }
         new Thread(() -> {
             final Map<String, List<String>> idx = new HashMap<String, List<String>>();
+            final JavaCompletion.MemberIndex mi = new JavaCompletion.MemberIndex();
+            final Set<String> projFqns = new HashSet<String>();
             try {
                 if (!stubs.isFile()) {
                     compiler.prepare();
                 }
                 if (stubs.isFile()) {
                     ImportHelper.addJar(stubs, idx);
+                    mi.addJar(stubs);
                 }
                 for (File j : jars) {
                     ImportHelper.addJar(j, idx);
+                    mi.addJar(j);
                 }
+                mi.addProjectSources(sourceRoots, idx, projFqns);
             } catch (Throwable ignored) {
             }
             ui.post(() -> {
                 classIndex = idx;
+                memberIndex = mi;
+                projectFqns.clear();
+                projectFqns.addAll(projFqns);
                 indexBuilding = false;
                 if (pendingImportDialog) {
                     pendingImportDialog = false;
                     completeImports();
+                } else if (pendingCleanDialog) {
+                    pendingCleanDialog = false;
+                    cleanImports();
                 } else {
                     scheduleAnalyze();
                 }
@@ -617,7 +714,7 @@ public class EditorActivity extends Activity {
             return;
         }
         String code = editor.getCodeText();
-        final List<ImportHelper.Missing> missing = ImportHelper.findMissing(code, classIndex);
+        final List<ImportHelper.Missing> missing = ImportHelper.findMissing(code, classIndex, codeContext(code));
         if (missing.isEmpty()) {
             toast("没有发现需要补全的 import");
             return;
@@ -656,6 +753,334 @@ public class EditorActivity extends Activity {
                 .show();
     }
 
+    private int dp(int v) {
+        return Math.round(getResources().getDisplayMetrics().density * v);
+    }
+
+    /** 当前源码的 import 判定上下文：包名 + 项目源码类 FQN（同包/项目内类可省略 import） */
+    private ImportHelper.Context codeContext(String code) {
+        ImportHelper.Context ctx = new ImportHelper.Context(ImportHelper.packageOf(code));
+        ctx.projectFqns.addAll(projectFqns);
+        return ctx;
+    }
+
+    // ------------------------- IDE：清理多余 import -------------------------
+
+    private void cleanImports() {
+        if (editor.isFolded()) {
+            toast("请先展开折叠后再清理 import");
+            return;
+        }
+        if (classIndex == null) {
+            pendingCleanDialog = true;
+            startIndexBuild();
+            toast("正在索引类库，马上就好…");
+            return;
+        }
+        final String code = editor.getCodeText();
+        final ImportHelper.Context ctx = codeContext(code);
+        final List<ImportHelper.Unnecessary> list = ImportHelper.findUnnecessaryImports(code, ctx);
+        if (list.isEmpty()) {
+            toast("没有发现可以安全删除的 import（java.lang / 同包 / 重复 / 被通配符覆盖 / 与类同名）");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ImportHelper.Unnecessary u : list) {
+            sb.append("  • import ").append(u.fqn).append(";\n      ").append(u.reason).append("\n");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("可清理 " + list.size() + " 个多余 import")
+                .setMessage("以下 import 可以安全删除（不影响编译）：\n\n" + sb.toString().trim())
+                .setPositiveButton("全部清理", (d, w) -> {
+                    String cleaned = ImportHelper.removeUnnecessaryImports(code, ctx);
+                    if (cleaned.equals(code)) {
+                        toast("无需修改");
+                        return;
+                    }
+                    int removed = code.length() - cleaned.length();
+                    int sel = Math.max(0, editor.getSelectionStart() - removed);
+                    applyCodeText(cleaned, sel);
+                    toast("已清理 " + list.size() + " 个多余 import");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ------------------------- IDE：Java 代码补全 -------------------------
+
+    private boolean isIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$';
+    }
+
+    private boolean shouldAutoComplete() {
+        if (editor == null || editor.isFolded()) return false;
+        int sel = editor.getSelectionStart();
+        if (sel < 0 || sel != editor.getSelectionEnd() || sel == 0) return false;
+        String code = editor.getCodeText();
+        if (sel > code.length()) return false;
+        char c = code.charAt(sel - 1);
+        if (c == '.') return true;
+        if (isIdentChar(c)) {
+            int p = sel;
+            while (p > 0 && isIdentChar(code.charAt(p - 1))) p--;
+            return sel - p >= 2;
+        }
+        return false;
+    }
+
+    private void hideCompletion() {
+        if (compPopup != null && compPopup.isShowing()) {
+            try {
+                compPopup.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void showCompletion(boolean manual) {
+        if (editor == null) return;
+        if (editor.isFolded()) {
+            if (manual) toast("请先展开折叠后再使用代码补全");
+            return;
+        }
+        if (classIndex == null || memberIndex == null) {
+            if (manual) {
+                startIndexBuild();
+                toast("正在索引类库与项目源码，请稍后再点一次补全…");
+            }
+            return;
+        }
+        int cur = editor.getSelectionStart();
+        if (cur < 0 || cur != editor.getSelectionEnd()) {
+            if (manual) toast("请先取消选区，把光标放在要补全的位置");
+            return;
+        }
+        String code = editor.getCodeText();
+        if (cur > code.length()) cur = code.length();
+        JavaCompletion.Result res = JavaCompletion.complete(code, cur, classIndex, memberIndex, projectFqns);
+        if (res.candidates.isEmpty()) {
+            hideCompletion();
+            if (manual) toast("这里没有补全候选（输入 . 查看成员，或输入类名/变量名开头）");
+            return;
+        }
+        compReplaceStart = res.replaceStart;
+        compReplaceEnd = res.replaceEnd;
+        compCandidates = res.candidates;
+        int total = Math.min(compCandidates.size(), 80);
+        final String[] labels = new String[total];
+        for (int i = 0; i < total; i++) {
+            JavaCompletion.Candidate c = compCandidates.get(i);
+            String kind = c.kind == JavaCompletion.KIND_METHOD ? "▸ "
+                    : c.kind == JavaCompletion.KIND_FIELD ? "● "
+                    : c.kind == JavaCompletion.KIND_CLASS ? "C "
+                    : c.kind == JavaCompletion.KIND_VAR ? "V " : "K ";
+            String extra = c.importFqn == null ? "" : "  ⟵ 自动 import";
+            labels[i] = kind + c.label + (c.detail != null && !c.detail.isEmpty() && c.kind == JavaCompletion.KIND_CLASS
+                    ? "" : "") + extra;
+        }
+        if (compList == null) {
+            compList = new ListView(this);
+            compList.setBackgroundColor(0xFF252526);
+            compList.setDivider(new ColorDrawable(0xFF3A3A3A));
+            compList.setDividerHeight(1);
+            compList.setCacheColorHint(Color.TRANSPARENT);
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(0xFFD4D4D4);
+                tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+                return tv;
+            }
+        };
+        compList.setAdapter(ad);
+        compList.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < compCandidates.size()) {
+                applyCompletion(compCandidates.get(position));
+            }
+        });
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = Math.min(dm.widthPixels - dp(16), dp(360));
+        if (w < dp(200)) w = Math.max(dp(160), dm.widthPixels - dp(8));
+        int h = Math.min(dp(300), dp(34) * total + dp(8));
+        if (h < dp(64)) h = dp(64);
+        int line = 0;
+        int xInEditor = editor.getPaddingLeft();
+        int yInEditor = editor.getPaddingTop();
+        if (editor.getLayout() != null) {
+            line = editor.getLayout().getLineForOffset(cur);
+            yInEditor = editor.getPaddingTop() + editor.getLayout().getLineBottom(line) - editor.getScrollY();
+            xInEditor = editor.getPaddingLeft() + (int) editor.getLayout().getPrimaryHorizontal(cur) - editor.getScrollX();
+        }
+        int[] loc = new int[2];
+        editor.getLocationOnScreen(loc);
+        int x = loc[0] + xInEditor;
+        int y = loc[1] + yInEditor + dp(4);
+        if (x + w > dm.widthPixels - dp(4)) x = dm.widthPixels - w - dp(4);
+        if (x < dp(4)) x = dp(4);
+        if (y + h > dm.heightPixels - dp(40)) {
+            y = loc[1] + yInEditor - h - dp(4); // 空间不够就显示在光标上方
+        }
+        if (y < dp(8)) y = dp(8);
+        if (compPopup == null) {
+            compPopup = new PopupWindow(compList, w, h, false);
+            compPopup.setBackgroundDrawable(new ColorDrawable(0xFF444444));
+            compPopup.setOutsideTouchable(true);
+            compPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+            compPopup.setElevation(dp(8));
+        }
+        compPopup.setWidth(w);
+        compPopup.setHeight(h);
+        try {
+            if (compPopup.isShowing()) {
+                compPopup.update(x, y, w, h);
+            } else {
+                compPopup.showAtLocation(editor, Gravity.TOP | Gravity.LEFT, x, y);
+            }
+        } catch (Throwable t) {
+            toast("显示补全列表失败：" + t.getMessage());
+        }
+    }
+
+    /** 选中补全候选：替换当前前缀，类候选自动补 import，并尽量保持光标位置 */
+    private void applyCompletion(JavaCompletion.Candidate c) {
+        if (c == null || editor == null || editor.isFolded()) return;
+        hideCompletion();
+        ui.removeCallbacks(completionTask);
+        int len = editor.length();
+        int s = Math.max(0, Math.min(compReplaceStart, len));
+        int e = Math.max(s, Math.min(compReplaceEnd, len));
+        compApplying = true;
+        try {
+            String before = editor.getCodeText();
+            Editable ed = editor.getText();
+            ed.replace(s, e, c.insert);
+            int newCursor = Math.min(s + c.insert.length(), ed.length());
+            if (c.importFqn != null) {
+                String after = editor.getCodeText();
+                String withImp = ImportHelper.addImports(after, Collections.singletonList(c.importFqn));
+                if (!withImp.equals(after)) {
+                    loading = true;
+                    editor.setText(withImp);
+                    int delta = withImp.length() - after.length();
+                    editor.setSelection(Math.max(0, Math.min(newCursor + delta, withImp.length())));
+                    loading = false;
+                    lastSnapshot = withImp;
+                    updateTitle();
+                    scheduleAnalyze();
+                } else {
+                    editor.setSelection(newCursor);
+                    scheduleAnalyze();
+                }
+            } else {
+                editor.setSelection(newCursor);
+                scheduleAnalyze();
+            }
+        } catch (Throwable t) {
+            toast("应用补全失败：" + t.getMessage());
+            compApplying = false;
+        }
+        ui.postDelayed(() -> compApplying = false, 180);
+    }
+
+    // ------------------------- IDE：查找 / 替换 -------------------------
+
+    private void showFindReplace() {
+        if (editor.isFolded()) {
+            toast("请先展开折叠后再查找/替换");
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        box.setPadding(pad, dp(6), pad, 0);
+        final EditText etFind = new EditText(this);
+        etFind.setSingleLine(true);
+        etFind.setHint("要查找的文本");
+        etFind.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        final EditText etRepl = new EditText(this);
+        etRepl.setSingleLine(true);
+        etRepl.setHint("替换为（留空表示删除）");
+        etRepl.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        // 如果当前有单行选区，自动填入查找框
+        int ss = editor.getSelectionStart(), se = editor.getSelectionEnd();
+        String code0 = editor.getCodeText();
+        if (ss >= 0 && se > ss && se <= code0.length()) {
+            String sel = code0.substring(ss, se);
+            if (sel.indexOf('\n') < 0 && sel.length() <= 80) {
+                etFind.setText(sel);
+            }
+        }
+        box.addView(etFind);
+        box.addView(etRepl);
+        new AlertDialog.Builder(this)
+                .setTitle("查找 / 替换")
+                .setView(box)
+                .setPositiveButton("查找下一个", (d, w) -> {
+                    String find = etFind.getText().toString();
+                    if (find.isEmpty()) {
+                        toast("请输入要查找的内容");
+                        return;
+                    }
+                    String code = editor.getCodeText();
+                    int from = Math.max(0, editor.getSelectionEnd());
+                    int idx = code.indexOf(find, from);
+                    boolean wrapped = false;
+                    if (idx < 0) {
+                        idx = code.indexOf(find, 0);
+                        wrapped = idx >= 0;
+                    }
+                    if (idx < 0) {
+                        toast("没有找到「" + find + "」");
+                        return;
+                    }
+                    editor.setSelection(idx, Math.min(code.length(), idx + find.length()));
+                    editor.requestFocus();
+                    if (wrapped) toast("已从头开始查找（第 " + countLines(code, idx) + " 行）");
+                })
+                .setNeutralButton("替换全部", (d, w) -> {
+                    String find = etFind.getText().toString();
+                    String repl = etRepl.getText().toString();
+                    if (find.isEmpty()) {
+                        toast("请输入要查找的内容");
+                        return;
+                    }
+                    String code = editor.getCodeText();
+                    if (!code.contains(find)) {
+                        toast("没有找到「" + find + "」");
+                        return;
+                    }
+                    StringBuilder sb = new StringBuilder();
+                    int idx = 0, count = 0;
+                    while (true) {
+                        int p = code.indexOf(find, idx);
+                        if (p < 0) {
+                            sb.append(code, idx, code.length());
+                            break;
+                        }
+                        sb.append(code, idx, p).append(repl);
+                        idx = p + find.length();
+                        count++;
+                    }
+                    applyCodeText(sb.toString(), Math.min(editor.getSelectionStart(), sb.length()));
+                    toast("已替换 " + count + " 处");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static int countLines(String s, int offset) {
+        int line = 1;
+        for (int i = 0; i < offset && i < s.length(); i++) {
+            if (s.charAt(i) == '\n') line++;
+        }
+        return line;
+    }
+
     /** 点击提示条：查看语法问题与缺失 import 详情 */
     private void showDiagDetails() {
         StringBuilder sb = new StringBuilder();
@@ -679,6 +1104,12 @@ public class EditorActivity extends Activity {
                 sb.append("\n");
             }
         }
+        if (lastUnnecessary != null && !lastUnnecessary.isEmpty()) {
+            sb.append("\n可清理的多余 import：\n");
+            for (ImportHelper.Unnecessary u : lastUnnecessary) {
+                sb.append("  • ").append(u.fqn).append("（").append(u.reason).append("）\n");
+            }
+        }
         if (sb.length() == 0) {
             toast("当前没有语法问题");
             return;
@@ -689,8 +1120,12 @@ public class EditorActivity extends Activity {
                 .setNegativeButton("关闭", null);
         if (lastIssues != null && !lastIssues.isEmpty()) {
             b.setPositiveButton("跳到第一个问题", (d, w) -> jumpToLine(lastIssues.get(0).line - 1));
+        } else if (lastMissing != null && !lastMissing.isEmpty()) {
+            b.setPositiveButton("补全 import", (d, w) -> completeImports());
         }
-        if (lastMissing != null && !lastMissing.isEmpty()) {
+        if (lastUnnecessary != null && !lastUnnecessary.isEmpty()) {
+            b.setNeutralButton("清理 import", (d, w) -> cleanImports());
+        } else if (lastMissing != null && !lastMissing.isEmpty() && lastIssues != null && !lastIssues.isEmpty()) {
             b.setNeutralButton("补全 import", (d, w) -> completeImports());
         }
         b.show();
