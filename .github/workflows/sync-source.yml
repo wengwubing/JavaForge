@@ -1,0 +1,29 @@
+name: Sync v1.3.0 source
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-source.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download source archive
+        run: curl -fsSL --retry 3 -o /tmp/javaforge-src.zip "https://aka.doubaocdn.com/s/e2gpsc2VUJ"
+      - name: Unpack into repo
+        run: unzip -o /tmp/javaforge-src.zip -d .
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "JavaForge 1.3.0: IDE completion, import fixes, export, Gradle 9 compat"
+            git push
+          fi
