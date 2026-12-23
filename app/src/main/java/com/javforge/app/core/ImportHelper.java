@@ -39,10 +39,20 @@ public final class ImportHelper {
                 "IndexOutOfBoundsException", "ClassCastException", "ClassNotFoundException",
                 "NumberFormatException", "UnsupportedOperationException", "InterruptedException",
                 "StringIndexOutOfBoundsException", "NegativeArraySizeException", "AssertionError",
-                "OutOfMemoryError", "StackOverflowError", "Readable", "Appendable", "ThreadGroup"
+                "OutOfMemoryError", "StackOverflowError", "Readable", "Appendable", "ThreadGroup",
+                "StrictMath", "Compiler", "SecurityException", "SecurityManager", "ClassValue",
+                "NoClassDefFoundError", "NoSuchFieldException", "NoSuchMethodException",
+                "IllegalAccessException", "InstantiationException", "CloneNotSupportedException",
+                "NoSuchFieldError", "NoSuchMethodError", "AbstractMethodError", "ArrayStoreException",
+                "IllegalMonitorStateException", "IllegalThreadStateException", "UnknownError",
+                "UnsatisfiedLinkError", "ExceptionInInitializerError", "ClassFormatError",
+                "ClassCircularityError", "IncompatibleClassChangeError", "NoSuchFieldError",
+                "TypeNotPresentException", "EnumConstantNotPresentException", "RuntimePermission",
+                "BootstrapMethodError", "ThreadDeath", "Void", "Record", "Character.Subset"
         };
         for (String n : names) {
-            JAVA_LANG.add(n);
+            int dot = n.indexOf('.');
+            JAVA_LANG.add(dot > 0 ? n.substring(0, dot) : n);
         }
     }
 
@@ -148,21 +158,69 @@ public final class ImportHelper {
 
     // ------------------------- 找缺失的 import -------------------------
 
+    /** 源码上下文：当前包名 + 项目自身源码里的全部类（FQN），用于判断同包/项目内类不需要 import */
+    public static final class Context {
+        public String packageName = "";
+        /** 项目源码里的全部类全限定名，例如 com.demo.util.Helper */
+        public final Set<String> projectFqns = new HashSet<String>();
+
+        public Context() {
+        }
+
+        public Context(String packageName) {
+            this.packageName = packageName == null ? "" : packageName;
+        }
+    }
+
+    /** 一条多余（可以安全删除）的 import */
+    public static final class Unnecessary {
+        public final String fqn;
+        public final String reason;
+
+        public Unnecessary(String fqn, String reason) {
+            this.fqn = fqn;
+            this.reason = reason;
+        }
+    }
+
+    public static boolean isJavaLang(String simpleName) {
+        return JAVA_LANG.contains(simpleName);
+    }
+
     /**
-     * 找出缺失的 import。
-     *
-     * @param code  源码
-     * @param index 简单类名 → 全限定名列表（ClassIndex.addJar 生成；可为 null，此时只做结构扫描但无候选项就返回空）
+     * 找出缺失的 import（兼容旧调用，不带项目上下文）。
      */
     public static List<Missing> findMissing(String code, Map<String, List<String>> index) {
+        return findMissing(code, index, null);
+    }
+
+    /**
+     * 找出缺失的 import，并正确区分哪些可以省略：
+     *   - java.lang.*（String/System/Exception…）自动可见，不需要 import
+     *   - 与当前文件同一个 package 的类不需要 import（包括项目源码里的同包类）
+     *   - 本文件声明的类/接口/枚举/注解、类或方法的泛型类型参数不需要 import
+     *   - 已显式 import 的类，或已被 import pkg.*; 覆盖的类不需要 import
+     * 其余用到的外部类（索引或项目源码里能找到）才给出 import 候选。
+     */
+    public static List<Missing> findMissing(String code, Map<String, List<String>> index, Context ctx) {
         List<Missing> out = new ArrayList<Missing>();
-        if (code == null || code.isEmpty() || index == null || index.isEmpty()) {
+        if (code == null || code.isEmpty()) {
             return out;
         }
         String s = JavaLint.stripNoise(code, null);
 
+        String pkg = "";
+        Matcher pm0 = PACKAGE.matcher(s);
+        if (pm0.find()) {
+            pkg = pm0.group(1);
+        }
+        if (pkg.isEmpty() && ctx != null && ctx.packageName != null) {
+            pkg = ctx.packageName;
+        }
+        Set<String> projectFqns = ctx == null ? new HashSet<String>() : ctx.projectFqns;
+
         Set<String> imported = new HashSet<String>();
-        boolean wildcard = false;
+        List<String> wildcardPkgs = new ArrayList<String>();
         Matcher im = IMPORT.matcher(s);
         while (im.find()) {
             String fqn = im.group(2);
@@ -170,16 +228,36 @@ public final class ImportHelper {
                 continue; // static import 不影响类型名
             }
             if (fqn.endsWith(".*")) {
-                wildcard = true;
+                wildcardPkgs.add(fqn.substring(0, fqn.length() - 2));
             } else {
                 int dot = fqn.lastIndexOf('.');
                 imported.add(dot >= 0 ? fqn.substring(dot + 1) : fqn);
             }
         }
         Set<String> declared = new HashSet<String>();
-        Matcher dm = Pattern.compile("\\b(?:class|interface|enum)\\s+([A-Za-z_$][\\w$]*)").matcher(s);
+        Matcher dm = Pattern.compile("\\b(?:class|interface|enum|record)\\s+([A-Za-z_$][\\w$]*)").matcher(s);
         while (dm.find()) {
             declared.add(dm.group(1));
+        }
+        // 泛型类型参数（class Foo<T, R> / public static <T> T id(...)）：T/R 不是类名
+        Set<String> typeParams = new HashSet<String>();
+        Matcher tp = Pattern.compile("\\b(?:class|interface)\\s+[A-Za-z_$][\\w$]*\\s*<([^>{]+)>").matcher(s);
+        while (tp.find()) {
+            collectTypeParams(typeParams, tp.group(1));
+        }
+        tp = Pattern.compile("(?:^|[;{(])\\s*(?:(?:public|protected|private|static|final|synchronized|abstract|native|default)\\s+)*<([A-Za-z_$][\\w$,\\s?]*?)>\\s+[A-Za-z_$]").matcher(s);
+        while (tp.find()) {
+            collectTypeParams(typeParams, tp.group(1));
+        }
+
+        // 同包类（项目源码中 package == 当前包）的简单类名：不需要 import
+        Set<String> samePkgSimple = new HashSet<String>();
+        for (String fqn : projectFqns) {
+            int dot = fqn.lastIndexOf('.');
+            String p = dot > 0 ? fqn.substring(0, dot) : "";
+            if (p.equals(pkg)) {
+                samePkgSimple.add(dot > 0 ? fqn.substring(dot + 1) : fqn);
+            }
         }
 
         Set<String> tokens = new TreeSet<String>();
@@ -188,30 +266,73 @@ public final class ImportHelper {
         // extends / implements / throws / instanceof / catch
         collect(tokens, s, "\\b(?:extends|implements|throws|instanceof)\\s+([A-Z][A-Za-z0-9_$]*)");
         collect(tokens, s, "\\bcatch\\s*\\(\\s*(?:final\\s+)?([A-Z][A-Za-z0-9_$]*)");
-        // 类型声明：Type var / Type<...> var / Type[] var
-        collect(tokens, s, "(?<![\\w$.@])([A-Z][A-Za-z0-9_$]*)\\s*(?:<[^;{}()=<>]*>)?(?:\\s*\\[\\s*\\])*\\s+[a-z_$][A-Za-z0-9_$]*\\s*(?=[=;,):])");
-        // 静态成员调用：Type.member（排除后面紧跟 '(' 的普通方法? 类名也可调静态方法，保留）
+        // 类型声明：Type var / Type<...> var / Type[] var / 返回类型 Type foo(
+        collect(tokens, s, "(?<![\\w$.@])([A-Z][A-Za-z0-9_$]*)\\s*(?:<[^;{}()=<>]*>)?(?:\\s*\\[\\s*\\])*\\s+[a-z_$][A-Za-z0-9_$]*\\s*(?=[=;,):(])");
+        // 静态成员调用 / 类名.成员（排除后面紧跟 '(' 的同一个词）
         collect(tokens, s, "(?<![\\w$.@])([A-Z][A-Za-z0-9_$]*)\\s*\\.");
+        // 方法引用 Type::method
+        collect(tokens, s, "(?<![\\w$.@])([A-Z][A-Za-z0-9_$]*)\\s*::");
         // 泛型实参 / 类型实参
         collect(tokens, s, "<\\s*([A-Z][A-Za-z0-9_$]*)\\s*[>,]");
         // 强转 (Type) var
         collect(tokens, s, "\\(\\s*([A-Z][A-Za-z0-9_$]*)\\s*\\)\\s*[a-z_$]");
         // 数组 Type[]
         collect(tokens, s, "(?<![\\w$.@])([A-Z][A-Za-z0-9_$]*)\\s*\\[\\s*\\]");
+        // 注解 @Foo
+        collect(tokens, s, "@\\s*([A-Z][A-Za-z0-9_$]*)");
 
         for (String t : tokens) {
             if (t.length() <= 1 && Character.isUpperCase(t.charAt(0))) {
                 continue; // 泛型类型参数 T/E/K/V
             }
-            if (JAVA_LANG.contains(t) || imported.contains(t) || declared.contains(t)) {
+            if (JAVA_LANG.contains(t) || imported.contains(t) || declared.contains(t) || typeParams.contains(t)) {
                 continue;
             }
-            List<String> all = index.get(t);
-            if (all == null || all.isEmpty()) {
-                continue;
-            }
-            // 全大写且带下划线的一般是常量名，不是类名；除非索引里真的没有其他形式（已含在 index 中，这里只过滤带下划线的）
             if (t.indexOf('_') >= 0) {
+                continue; // 全大写带下划线的一般是常量名
+            }
+            // 同包类：不需要 import（先于索引判断，即使索引里没有项目源码类也能识别）
+            if (samePkgSimple.contains(t)) {
+                continue;
+            }
+            boolean samePkgInIndex = false;
+            List<String> all = new ArrayList<String>();
+            List<String> fromIndex = index == null ? null : index.get(t);
+            if (fromIndex != null) {
+                all.addAll(fromIndex);
+            }
+            for (String pf : projectFqns) {
+                int dot = pf.lastIndexOf('.');
+                String simple = dot > 0 ? pf.substring(dot + 1) : pf;
+                if (simple.equals(t) && !all.contains(pf)) {
+                    all.add(pf);
+                }
+            }
+            if (all.isEmpty()) {
+                continue;
+            }
+            for (String fqn : all) {
+                int dot = fqn.lastIndexOf('.');
+                String fpkg = dot > 0 ? fqn.substring(0, dot) : "";
+                if (!pkg.isEmpty() && fpkg.equals(pkg)) {
+                    samePkgInIndex = true;
+                    break;
+                }
+            }
+            if (samePkgInIndex) {
+                continue; // 同包里已经有这个简单名的类，直接用同包类即可
+            }
+            // 已被通配符 import pkg.*; 覆盖（必须是该包的直接类）
+            boolean coveredByWildcard = false;
+            for (String fqn : all) {
+                int dot = fqn.lastIndexOf('.');
+                String fpkg = dot > 0 ? fqn.substring(0, dot) : "";
+                if (wildcardPkgs.contains(fpkg)) {
+                    coveredByWildcard = true;
+                    break;
+                }
+            }
+            if (coveredByWildcard) {
                 continue;
             }
             List<String> sorted = sortedCandidates(all);
@@ -220,10 +341,121 @@ public final class ImportHelper {
             }
             out.add(new Missing(t, sorted));
         }
-        if (wildcard) {
-            // 有通配符 import 时仍然给出建议（用户可自行判断），但去掉已在通配符包下的?无法判断，直接保留
+        return out;
+    }
+
+    private static void collectTypeParams(Set<String> out, String list) {
+        for (String p : list.split(",")) {
+            String t = p.trim();
+            if (t.isEmpty()) continue;
+            int sp = t.indexOf(' ');
+            if (sp > 0) t = t.substring(0, sp);
+            if (!t.isEmpty() && Character.isUpperCase(t.charAt(0))) {
+                out.add(t);
+            }
+        }
+    }
+
+    /** 从源码里提取 package 名（没有 package 返回空串） */
+    public static String packageOf(String code) {
+        if (code == null) return "";
+        Matcher m = PACKAGE.matcher(JavaLint.stripNoise(code, null));
+        return m.find() ? m.group(1) : "";
+    }
+
+    /**
+     * 找出可以安全删除的 import：
+     *   - 重复的 import
+     *   - java.lang 直接类（java.lang.String 等，语言规范自动导入）
+     *   - 与当前文件同 package 的类
+     *   - 已被通配符 import 同包覆盖的显式 import（import p.*; 后还有 import p.Foo;）
+     *   - 与本文件声明的类同名的 import
+     * 静态 import 与通配符 import 不判断（可能正在使用）。
+     */
+    public static List<Unnecessary> findUnnecessaryImports(String code, Context ctx) {
+        List<Unnecessary> out = new ArrayList<Unnecessary>();
+        if (code == null || code.isEmpty()) {
+            return out;
+        }
+        String s = JavaLint.stripNoise(code, null);
+        String pkg = packageOf(code);
+        if (pkg.isEmpty() && ctx != null && ctx.packageName != null) pkg = ctx.packageName;
+        Set<String> declared = new HashSet<String>();
+        Matcher dm = Pattern.compile("\\b(?:class|interface|enum|record)\\s+([A-Za-z_$][\\w$]*)").matcher(s);
+        while (dm.find()) declared.add(dm.group(1));
+        Set<String> wildcardPkgs = new HashSet<String>();
+        Matcher wm = IMPORT.matcher(s);
+        while (wm.find()) {
+            if (wm.group(1) == null && wm.group(2).endsWith(".*")) {
+                wildcardPkgs.add(wm.group(2).substring(0, wm.group(2).length() - 2));
+            }
+        }
+        Set<String> seen = new HashSet<String>();
+        Matcher imt = IMPORT.matcher(s);
+        while (imt.find()) {
+            if (imt.group(1) != null) continue; // static import
+            String fqn = imt.group(2);
+            if (fqn.endsWith(".*")) continue;
+            int dot = fqn.lastIndexOf('.');
+            String ipkg = dot > 0 ? fqn.substring(0, dot) : "";
+            String simple = dot >= 0 ? fqn.substring(dot + 1) : fqn;
+            if (!seen.add(fqn)) {
+                out.add(new Unnecessary(fqn, "重复 import"));
+                continue;
+            }
+            if ("java.lang".equals(ipkg)) {
+                out.add(new Unnecessary(fqn, "java.lang 包自动导入，无需 import"));
+            } else if (!pkg.isEmpty() && ipkg.equals(pkg)) {
+                out.add(new Unnecessary(fqn, "与当前文件同包，无需 import"));
+            } else if (declared.contains(simple)) {
+                out.add(new Unnecessary(fqn, "与本文件声明的类同名"));
+            } else if (wildcardPkgs.contains(ipkg)) {
+                out.add(new Unnecessary(fqn, "已被 import " + ipkg + ".*; 覆盖"));
+            }
         }
         return out;
+    }
+
+    /** 删除所有多余的 import 行（静态 import、通配符 import 保留），保留原有换行风格与其余内容 */
+    public static String removeUnnecessaryImports(String code, Context ctx) {
+        if (code == null || code.isEmpty()) return code;
+        List<Unnecessary> list = findUnnecessaryImports(code, ctx);
+        if (list.isEmpty()) return code;
+        Set<String> dropAll = new HashSet<String>();
+        Set<String> dropDupOnly = new HashSet<String>();
+        for (Unnecessary u : list) {
+            if ("重复 import".equals(u.reason)) dropDupOnly.add(u.fqn);
+            else dropAll.add(u.fqn);
+        }
+        // 逐行处理，保持换行符
+        String[] lines = code.split("\n", -1);
+        StringBuilder sb = new StringBuilder(code.length());
+        Set<String> keptExplicit = new HashSet<String>();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String noCr = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+            String t = noCr.trim();
+            boolean drop = false;
+            if (t.startsWith("import ") && t.endsWith(";") && !t.contains(" static ")) {
+                String fqn = t.substring(7, t.length() - 1).trim();
+                if (!fqn.endsWith(".*")) {
+                    if (dropAll.contains(fqn)) {
+                        drop = true;
+                    } else if (dropDupOnly.contains(fqn)) {
+                        if (!keptExplicit.add(fqn)) {
+                            drop = true;
+                        }
+                    } else {
+                        keptExplicit.add(fqn);
+                    }
+                }
+            }
+            if (!drop) {
+                sb.append(line);
+                if (i < lines.length - 1) sb.append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     private static void collect(Set<String> out, String text, String regex) {
