@@ -140,6 +140,21 @@ public class CodeEditText extends EditText {
         this.foldStateListener = l;
     }
 
+    private Runnable selectionListener;
+
+    /** 光标/选区变化监听（用于隐藏代码补全弹窗） */
+    public void setOnSelectionChangedListener(Runnable r) {
+        this.selectionListener = r;
+    }
+
+    @Override
+    protected void onSelectionChanged(int selStart, int selEnd) {
+        super.onSelectionChanged(selStart, selEnd);
+        if (selectionListener != null && !isFolded()) {
+            selectionListener.run();
+        }
+    }
+
     /** 开启/关闭自动换行 */
     public void setWrapEnabled(boolean w) {
         wrapped = w;
