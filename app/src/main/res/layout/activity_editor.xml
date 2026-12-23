@@ -122,8 +122,41 @@
                 android:id="@+id/btn_wrap"
                 style="@style/BarButton"
                 android:text="换行:关" />
+
+            <TextView
+                android:id="@+id/btn_lint"
+                style="@style/BarButton"
+                android:text="语法检查" />
+
+            <TextView
+                android:id="@+id/btn_import"
+                style="@style/BarButton"
+                android:text="补全 import" />
+
+            <TextView
+                android:id="@+id/btn_fold"
+                style="@style/BarButton"
+                android:text="折叠/展开" />
         </LinearLayout>
     </HorizontalScrollView>
+
+    <!-- 实时提示条：语法问题 / 未导入的类（点击查看详情） -->
+    <TextView
+        android:id="@+id/tv_diag"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/panel"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingLeft="12dp"
+        android:paddingTop="5dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="5dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textColor="#E5C07B"
+        android:textSize="12sp"
+        android:visibility="gone" />
 
     <View
         android:layout_width="match_parent"
