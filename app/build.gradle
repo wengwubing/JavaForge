@@ -1,0 +1,137 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.javforge.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.javforge.app"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += ["$buildDir/generated/compilerAssets"]
+        }
+    }
+}
+
+configurations {
+    compilerLib {
+        transitive = false
+    }
+}
+
+dependencies {
+    // 内置 Java 编译器（Eclipse ECJ），只在构建期取 jar，运行期使用转换后的 dex
+    compilerLib 'org.eclipse.jdt:ecj:3.15.0'
+}
+
+def BT_VERSION = '34.0.0'
+def DX_BUILD_TOOLS_URL = 'https://dl.google.com/android/repository/build-tools_r28.0.2-linux.zip'
+
+tasks.register('prepareCompilerAssets') {
+    group = 'build'
+    description = '生成设备端编译运行所需资源：toolchain.zip(ECJ+dx 的 dex) 与 core-stubs.jar(java.* 桩)'
+    def outRoot = layout.buildDirectory.dir('generated/compilerAssets').get().asFile
+    outputs.dir(outRoot)
+    doLast {
+        def outDir = new File(outRoot, 'compiler')
+        outDir.mkdirs()
+
+        def sdkDir = android.sdkDirectory
+        def javaBin = new File(System.getProperty('java.home'), 'bin/java').absolutePath
+        def d8Jar = new File(sdkDir, "build-tools/${BT_VERSION}/lib/d8.jar")
+        if (!d8Jar.exists()) {
+            throw new GradleException("找不到 d8.jar：${d8Jar}，请确认已安装 Android SDK build-tools ${BT_VERSION}")
+        }
+
+        // 1) ECJ jar（来自 maven）
+        def ecjJar = configurations.compilerLib.resolve().find { it.name.startsWith('ecj') }
+        if (ecjJar == null) throw new GradleException('未能解析 ECJ 依赖')
+
+        // 2) 新版 dx.jar（build-tools 28 自带，支持 Java 7 字节码；缓存到 gradle 目录）
+        def cacheDir = new File(gradle.gradleUserHomeDir, 'caches/javaforge')
+        cacheDir.mkdirs()
+        def btZip = new File(cacheDir, 'build-tools_r28.0.2-linux.zip')
+        if (!btZip.exists() || btZip.length() < 50_000_000L) {
+            println "下载 dx 来源包: ${DX_BUILD_TOOLS_URL}"
+            new URL(DX_BUILD_TOOLS_URL).withInputStream { input -> btZip.withOutputStream { output -> output << input } }
+        }
+        def dxJar = new File(cacheDir, 'dx28.jar')
+        if (!dxJar.exists() || dxJar.length() < 500_000L) {
+            def zf = new java.util.zip.ZipFile(btZip)
+            try {
+                def entry = zf.getEntry('android-9/lib/dx.jar')
+                if (entry == null) throw new GradleException('build-tools 包内未找到 android-9/lib/dx.jar')
+                dxJar.withOutputStream { output -> output << zf.getInputStream(entry) }
+            } finally {
+                zf.close()
+            }
+        }
+
+        // 3) 用 d8 把 ECJ + dx 转成设备可加载的 dex（打包成 zip，内含 classes.dex）
+        def toolchainZip = new File(outDir, 'toolchain.zip')
+        if (toolchainZip.exists()) toolchainZip.delete()
+        def result = exec {
+            commandLine javaBin, '-Xmx1024m', '-cp', d8Jar.absolutePath, 'com.android.tools.r8.D8',
+                    '--release', '--min-api', '26', '--output', toolchainZip.absolutePath,
+                    ecjJar.absolutePath, dxJar.absolutePath
+            ignoreExitValue = true
+        }
+        if (result.exitValue != 0 || !toolchainZip.exists()) {
+            throw new GradleException("d8 转换 ECJ/dx 失败，exit=${result.exitValue}")
+        }
+
+        // 4) 从 android.jar 裁剪出只含 java.* 的编译桩 jar（约 0.8MB）
+        def androidJar = new File(sdkDir, "platforms/android-${android.compileSdk}/android.jar")
+        def stubs = new File(outDir, 'core-stubs.jar')
+        if (stubs.exists()) stubs.delete()
+        def zis = new java.util.zip.ZipFile(androidJar)
+        def zos = new java.util.zip.ZipOutputStream(new FileOutputStream(stubs))
+        try {
+            zis.entries().each { e ->
+                if (!e.isDirectory() && e.name.startsWith('java/') && e.name.endsWith('.class')) {
+                    zos.putNextEntry(new java.util.zip.ZipEntry(e.name))
+                    zos.write(zis.getInputStream(e).bytes)
+                    zos.closeEntry()
+                }
+            }
+        } finally {
+            zos.close()
+            zis.close()
+        }
+        println "compiler assets ready: toolchain.zip=${(int)(toolchainZip.length()/1024)}KB, core-stubs.jar=${(int)(stubs.length()/1024)}KB"
+    }
+}
+
+tasks.configureEach { t ->
+    if (t.name == 'prepareCompilerAssets') {
+        return
+    }
+    if (t.name.endsWith('Assets') || t.name.contains('Lint') || t.name.contains('lint')) {
+        t.dependsOn 'prepareCompilerAssets'
+    }
+}
