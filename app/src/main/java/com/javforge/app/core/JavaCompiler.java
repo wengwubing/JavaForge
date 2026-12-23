@@ -8,6 +8,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
 
 import dalvik.system.DexClassLoader;
 
@@ -144,6 +145,31 @@ public final class JavaCompiler {
                         return JavaCompiler.this.d8Loader();
                     }
                 });
+    }
+
+    /** Gradle 兼容编译：源码目录与主类来自 GradleSupport.parse 的结果 */
+    public synchronized CompilerCore.Result buildGradleProject(File projectRoot, File currentFile,
+                                                               List<File> sourceRoots, String mainClass) {
+        CompilerCore.Result r = new CompilerCore.Result();
+        if (!prepare()) {
+            r.log = "内置编译器资源释放失败（assets/compiler 缺失？）";
+            return r;
+        }
+        return CompilerCore.buildGradleProject(projectRoot, currentFile,
+                new File(runtimeDir(), "core-stubs.jar"),
+                new File(app.getFilesDir(), "build"),
+                new CompilerCore.LoaderProvider() {
+                    @Override
+                    public ClassLoader toolLoader() throws Exception {
+                        return JavaCompiler.this.toolLoader();
+                    }
+
+                    @Override
+                    public ClassLoader d8Loader() throws Exception {
+                        return JavaCompiler.this.d8Loader();
+                    }
+                },
+                sourceRoots, mainClass, projectRoot == null ? "" : projectRoot.getName());
     }
 
     private static void closeQuietly(java.io.Closeable c) {
