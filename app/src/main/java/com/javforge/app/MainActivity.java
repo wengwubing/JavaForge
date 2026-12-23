@@ -10,6 +10,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Menu;
@@ -23,11 +25,20 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.javforge.app.core.FileUtils;
+import com.javforge.app.core.GitClient;
+import com.javforge.app.core.JavaCompiler;
 import com.javforge.app.model.FileEntry;
 import com.javforge.app.ui.FileAdapter;
 
+import org.json.JSONObject;
+
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,6 +70,19 @@ public class MainActivity extends Activity {
                     + "        System.out.println(\"2 的平方根 = \" + Math.sqrt(2));\n"
                     + "    }\n"
                     + "}\n";
+
+    private static final String PROJECT_TEMPLATE_JAVA =
+            "import java.util.*;\n"
+                    + "\n"
+                    + "public class Main {\n"
+                    + "    public static void main(String[] args) {\n"
+                    + "        System.out.println(\"你好，JavaForge 项目！\");\n"
+                    + "        List<String> list = new ArrayList<>(Arrays.asList(\"Java 7\", \"Java 8\"));\n"
+                    + "        list.forEach(s -> System.out.println(\"  支持 \" + s));\n"
+                    + "    }\n"
+                    + "}\n";
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
     private SharedPreferences prefs;
     private boolean usePrivateRoot = true;
@@ -420,7 +444,13 @@ public class MainActivity extends Activity {
         m.findItem(R.id.sort_size).setChecked(sortMode == 2);
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
-            if (id == R.id.action_new_file) {
+            if (id == R.id.action_new_project) {
+                dialogNewProject();
+            } else if (id == R.id.action_git_clone) {
+                dialogGitClone();
+            } else if (id == R.id.action_add_dep) {
+                dialogAddDependency();
+            } else if (id == R.id.action_new_file) {
                 dialogNewFile();
             } else if (id == R.id.action_new_dir) {
                 dialogNewDir();
@@ -454,14 +484,362 @@ public class MainActivity extends Activity {
 
     private void showAbout() {
         new AlertDialog.Builder(this)
-                .setTitle("关于 JavaForge 1.0.0")
+                .setTitle("关于 JavaForge 1.1.0")
                 .setMessage("一个能写代码的安卓文件管理器。\n\n"
-                        + "• 浏览 / 新建 / 重命名 / 复制 / 移动 / 删除文件与文件夹\n"
+                        + "• 文件管理：浏览 / 新建 / 重命名 / 复制 / 移动 / 删除\n"
                         + "• 代码编辑器：行号、Java 语法高亮、撤销重做、自动换行\n"
-                        + "• 内置 Java 编译器：ECJ 编译 + dx 生成 dex + 直接运行，输出显示在底部面板\n\n"
-                        + "内置编译支持 Java 7 语法、单文件、纯 Java 程序（System.out 等），暂不支持 Android API 与第三方库。")
+                        + "• 项目：新建项目（project.json + src/ + libs/），或从 Git 克隆公开仓库（纯 Java 实现，无需 git 命令）\n"
+                        + "• 多文件编译：一次编译 src/ 下全部 .java，并自动寻找含 main 的主类运行\n"
+                        + "• 依赖导入：把 Maven 坐标或直链 URL 的 jar 下载到 libs/，编译时自动加入 classpath\n"
+                        + "• 编译内核：ECJ（Java 8 语法，lambda/Stream 支持）+ D8（Gradle 同款 dexer，可脱糖 lambda），失败时回退 dx\n\n"
+                        + "说明：Gradle 构建系统无法在手机整机内嵌运行，这里用 Gradle 同款 D8 来完成 dex 转换；"
+                        + "第三方库（例如 Mindustry 模组依赖的游戏本体 jar）可用于编译校验，但 App 不能运行依赖游戏环境的模组。")
                 .setPositiveButton("知道了", null)
                 .show();
+    }
+
+    // ------------------------- 项目 / Git 克隆 / 依赖下载 -------------------------
+
+    private TextView makeDialogMessage(String text) {
+        TextView tv = new TextView(this);
+        int pad = dp(20);
+        tv.setPadding(pad, dp(12), pad, dp(8));
+        tv.setTextSize(15f);
+        tv.setText(text);
+        return tv;
+    }
+
+    private void dialogNewProject() {
+        promptName("新建项目", "项目名称，例如 MyMod", "MyProject", false, name -> {
+            File dir = new File(currentDir, name);
+            if (dir.exists()) {
+                toast("已存在同名文件或文件夹");
+                return;
+            }
+            if (!dir.mkdirs()) {
+                toast("创建失败（当前目录不可写）");
+                return;
+            }
+            File src = new File(dir, "src");
+            File libs = new File(dir, "libs");
+            src.mkdirs();
+            libs.mkdirs();
+            try {
+                JSONObject cfg = new JSONObject();
+                cfg.put("name", name);
+                cfg.put("main", "");
+                cfg.put("source", "src");
+                cfg.put("libs", "libs");
+                FileUtils.writeText(new File(dir, JavaCompiler.PROJECT_FILE), cfg.toString(2) + "\n");
+                FileUtils.writeText(new File(src, "Main.java"), PROJECT_TEMPLATE_JAVA);
+            } catch (Exception e) {
+                toast("写入项目文件失败：" + e.getMessage());
+                return;
+            }
+            currentDir = dir;
+            refresh();
+            toast("项目已创建：src/ 放源码，libs/ 放依赖 jar，点 src/Main.java 开始写代码");
+        });
+    }
+
+    private void dialogGitClone() {
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setSingleLine(true);
+        et.setHint("https://github.com/user/repo.git");
+        int pad = dp(16);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, dp(6), pad, 0);
+        box.addView(et);
+        new AlertDialog.Builder(this)
+                .setTitle("从 Git 克隆")
+                .setMessage("仅支持公开仓库的 http(s) 地址，克隆默认分支到当前目录（目录名取仓库名）。\n例如：https://github.com/user/repo.git")
+                .setView(box)
+                .setPositiveButton("克隆", (d, w) -> {
+                    String url = et.getText().toString().trim();
+                    if (url.isEmpty()) {
+                        toast("地址不能为空");
+                        return;
+                    }
+                    runGitClone(url);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void runGitClone(final String url) {
+        final String repoName = GitClient.repoNameOf(url);
+        final File dest = new File(currentDir, repoName);
+        if (dest.exists() && dest.isDirectory()) {
+            String[] list = dest.list();
+            if (list != null && list.length > 0) {
+                toast("当前目录已有同名非空文件夹：" + repoName);
+                return;
+            }
+        }
+        final TextView msg = makeDialogMessage("连接仓库…");
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("克隆 " + repoName)
+                .setView(msg)
+                .setCancelable(false)
+                .create();
+        dlg.show();
+        new Thread(() -> {
+            try {
+                final GitClient.CloneResult r = GitClient.cloneRepository(url, dest, new GitClient.Progress() {
+                    @Override
+                    public void onProgress(final String m) {
+                        ui.post(() -> msg.setText(m));
+                    }
+                });
+                boolean generated = false;
+                final File cfg = new File(dest, JavaCompiler.PROJECT_FILE);
+                if (!cfg.isFile()) {
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("name", repoName);
+                        o.put("main", "");
+                        o.put("source", new File(dest, "src").isDirectory() ? "src" : ".");
+                        o.put("libs", "libs");
+                        FileUtils.writeText(cfg, o.toString(2) + "\n");
+                        generated = true;
+                    } catch (Exception ignored) {
+                    }
+                }
+                final boolean fgen = generated;
+                ui.post(() -> {
+                    dlg.dismiss();
+                    currentDir = dest;
+                    refresh();
+                    Toast.makeText(this, "克隆完成：" + r.files + " 个文件 · " + r.objects + " 个对象"
+                            + (r.skipped > 0 ? " · 跳过 " + r.skipped + " 个（子模块/符号链接）" : "")
+                            + (fgen ? " · 已生成 project.json" : ""), Toast.LENGTH_LONG).show();
+                });
+            } catch (final Throwable t) {
+                FileUtils.deleteRecursive(dest);
+                final String m = t instanceof GitClient.GitException
+                        ? t.getMessage()
+                        : t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
+                ui.post(() -> {
+                    dlg.dismiss();
+                    new AlertDialog.Builder(this)
+                            .setTitle("克隆失败")
+                            .setMessage(m)
+                            .setPositiveButton("知道了", null)
+                            .show();
+                });
+            }
+        }, "git-clone").start();
+    }
+
+    private void dialogAddDependency() {
+        final File projectRoot = JavaCompiler.findProjectRoot(currentDir);
+        if (projectRoot == null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("需要先进入项目")
+                    .setMessage("依赖会下载到项目根的 libs/ 目录，编译时自动加入 classpath。\n请先进入一个含 project.json 的项目（或先用菜单「新建项目」/「从 Git 克隆」）。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        final String[] items = {
+                "Maven 坐标（从 Maven Central 下载）",
+                "直链 URL（下载 .jar）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("下载依赖 → 项目 " + projectRoot.getName() + "/libs/")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        dialogMaven(projectRoot);
+                    } else {
+                        dialogUrl(projectRoot);
+                    }
+                })
+                .show();
+    }
+
+    private interface TextCallback {
+        void onText(String text);
+    }
+
+    private void promptText(String title, String message, String hint, TextCallback cb) {
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setSingleLine(true);
+        et.setHint(hint);
+        int pad = dp(16);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, dp(6), pad, 0);
+        box.addView(et);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setView(box)
+                .setPositiveButton("下载", (d, w) -> {
+                    String s = et.getText().toString().trim();
+                    if (s.isEmpty()) {
+                        toast("输入不能为空");
+                        return;
+                    }
+                    cb.onText(s);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void dialogMaven(final File projectRoot) {
+        promptText("Maven 依赖", "格式：group:artifact:version（可选 :classifier）\n例如：com.google.code.gson:gson:2.10.1",
+                "group:artifact:version", coords -> {
+                    String[] p = coords.split(":");
+                    if (p.length < 3 || p[0].isEmpty() || p[1].isEmpty() || p[2].isEmpty()) {
+                        toast("坐标格式应为 group:artifact:version");
+                        return;
+                    }
+                    String group = p[0], artifact = p[1], version = p[2];
+                    String classifier = p.length >= 4 ? p[3] : "";
+                    String file = artifact + "-" + version + (classifier.isEmpty() ? "" : "-" + classifier) + ".jar";
+                    String url = "https://repo1.maven.org/maven2/" + group.replace('.', '/') + "/"
+                            + artifact + "/" + version + "/" + file;
+                    downloadToLibs(projectRoot, url, file);
+                });
+    }
+
+    private void dialogUrl(final File projectRoot) {
+        promptText("直链下载 jar", "输入以 .jar 结尾的 http(s) 直链，例如 JitPack / GitHub Release 里的依赖 jar",
+                "https://.../xxx.jar", url -> {
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                        toast("请输入 http(s) 地址");
+                        return;
+                    }
+                    String path = url;
+                    int q = path.indexOf('?');
+                    if (q >= 0) {
+                        path = path.substring(0, q);
+                    }
+                    int hash = path.indexOf('#');
+                    if (hash >= 0) {
+                        path = path.substring(0, hash);
+                    }
+                    if (!path.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                        toast("链接需要指向 .jar 文件");
+                        return;
+                    }
+                    int slash = path.lastIndexOf('/');
+                    String file = path.substring(slash + 1);
+                    if (file.isEmpty()) {
+                        toast("无法从链接解析文件名");
+                        return;
+                    }
+                    downloadToLibs(projectRoot, url, file);
+                });
+    }
+
+    private void downloadToLibs(final File projectRoot, final String url, final String fileName) {
+        String libsRel = JavaCompiler.readProjectConfig(projectRoot).optString("libs", "libs");
+        final File libsDir = new File(projectRoot, libsRel.isEmpty() ? "libs" : libsRel);
+        if (!libsDir.exists() && !libsDir.mkdirs()) {
+            toast("无法创建 libs 目录");
+            return;
+        }
+        final File out = new File(libsDir, fileName);
+        final File tmp = new File(libsDir, fileName + ".part");
+        final TextView msg = makeDialogMessage("准备下载…");
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("下载 " + fileName)
+                .setView(msg)
+                .setCancelable(false)
+                .create();
+        dlg.show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            FileOutputStream fos = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(120000);
+                conn.setRequestProperty("User-Agent", "JavaForge/1.1.0");
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    throw new IOException("HTTP " + code + "（404 表示坐标或地址不存在）");
+                }
+                final long total = conn.getContentLengthLong();
+                in = conn.getInputStream();
+                fos = new FileOutputStream(tmp);
+                byte[] buf = new byte[16384];
+                long done = 0;
+                int lastUi = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    fos.write(buf, 0, n);
+                    done += n;
+                    if (done - lastUi > 128 * 1024) {
+                        lastUi = (int) done;
+                        final long fd = done;
+                        ui.post(() -> msg.setText("已下载 " + (fd / 1024) + " KB"
+                                + (total > 0 ? " / " + (total / 1024) + " KB" : "")));
+                    }
+                }
+                fos.flush();
+                fos.close();
+                fos = null;
+                if (done <= 0) {
+                    throw new IOException("下载内容为空");
+                }
+                // 校验是不是合法的 zip/jar（魔数 PK）
+                FileInputStream fis = new FileInputStream(tmp);
+                int b0 = fis.read();
+                int b1 = fis.read();
+                fis.close();
+                if (b0 != 'P' || b1 != 'K') {
+                    throw new IOException("下载内容不是 jar 文件（可能地址错误或返回了错误页）");
+                }
+                if (out.exists()) {
+                    out.delete();
+                }
+                if (!tmp.renameTo(out)) {
+                    throw new IOException("保存文件失败");
+                }
+                final long fsize = out.length();
+                ui.post(() -> {
+                    dlg.dismiss();
+                    if (currentDir != null) {
+                        refresh();
+                    }
+                    Toast.makeText(this, "已下载 " + fileName + "（" + FileUtils.formatSize(fsize) + "）到 " + libsRel + "/",
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (final Throwable t) {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                if (tmp.exists()) {
+                    tmp.delete();
+                }
+                final String m = t.getMessage() == null ? t.toString() : t.getMessage();
+                ui.post(() -> {
+                    dlg.dismiss();
+                    new AlertDialog.Builder(this)
+                            .setTitle("下载失败")
+                            .setMessage(m)
+                            .setPositiveButton("知道了", null)
+                            .show();
+                });
+            }
+        }, "dep-download").start();
     }
 
     // ------------------------- 文件操作 -------------------------
