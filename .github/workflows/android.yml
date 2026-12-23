@@ -33,6 +33,7 @@ jobs:
             app/src/main/java/com/javforge/app/core/FileUtils.java \
             app/src/main/java/com/javforge/app/core/GitClient.java \
             app/src/main/java/com/javforge/app/core/CompilerCore.java \
+            app/src/main/java/com/javforge/app/core/GradleSupport.java \
             app/src/main/java/com/javforge/app/core/JavaLint.java \
             app/src/main/java/com/javforge/app/core/ImportHelper.java \
             app/src/main/java/com/javforge/app/core/Folding.java \
@@ -50,5 +51,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JavaForge-1.1.0-debug
+          name: JavaForge-1.2.0-debug
           path: app/build/outputs/apk/debug/*.apk
