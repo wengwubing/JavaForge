@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/action_new_file"
+        android:title="新建文件" />
+    <item
+        android:id="@+id/action_new_dir"
+        android:title="新建文件夹" />
+    <item
+        android:id="@+id/action_paste"
+        android:title="粘贴" />
+    <item
+        android:id="@+id/action_refresh"
+        android:title="刷新" />
+    <item android:title="排序">
+        <menu>
+            <item
+                android:id="@+id/sort_name"
+                android:checkable="true"
+                android:title="按名称" />
+            <item
+                android:id="@+id/sort_time"
+                android:checkable="true"
+                android:title="按修改时间" />
+            <item
+                android:id="@+id/sort_size"
+                android:checkable="true"
+                android:title="按大小" />
+        </menu>
+    </item>
+    <item
+        android:id="@+id/action_hidden"
+        android:checkable="true"
+        android:title="显示隐藏文件" />
+    <item
+        android:id="@+id/action_about"
+        android:title="关于" />
+</menu>
