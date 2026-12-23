@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/editor_bg"
+    android:orientation="vertical">
+
+    <!-- 顶部栏：返回 / 文件名 / 撤销 重做 保存 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:background="@color/bar"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="8dp">
+
+        <TextView
+            android:id="@+id/btn_back"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="←"
+            android:textColor="@color/text"
+            android:textSize="20sp" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="middle"
+                android:singleLine="true"
+                android:textColor="@color/text"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:textColor="@color/text_dim"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btn_undo"
+            style="@style/BarButton"
+            android:layout_width="38dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:text="↶"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/btn_redo"
+            style="@style/BarButton"
+            android:layout_width="38dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:text="↷"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/btn_save"
+            style="@style/BarButton"
+            android:layout_marginEnd="0dp"
+            android:text="保存"
+            android:textColor="@color/accent" />
+    </LinearLayout>
+
+    <!-- 操作栏：编译 / 运行 / 停止 / 清空输出 / 自动换行 -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/bar"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingLeft="8dp"
+            android:paddingTop="4dp"
+            android:paddingRight="4dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/btn_compile"
+                style="@style/BarButton"
+                android:text="编译" />
+
+            <TextView
+                android:id="@+id/btn_run"
+                style="@style/BarButton"
+                android:background="@drawable/bg_btn"
+                android:text="▶ 运行"
+                android:textColor="@color/accent" />
+
+            <TextView
+                android:id="@+id/btn_stop"
+                style="@style/BarButton"
+                android:enabled="false"
+                android:text="停止" />
+
+            <TextView
+                android:id="@+id/btn_clear_out"
+                style="@style/BarButton"
+                android:text="清空输出" />
+
+            <TextView
+                android:id="@+id/btn_wrap"
+                style="@style/BarButton"
+                android:text="换行:关" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/line" />
+
+    <!-- 编辑器 -->
+    <com.javforge.app.ui.CodeEditText
+        android:id="@+id/editor"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/editor_bg"
+        android:gravity="top|start"
+        android:hint="在这里写 Java 代码…"
+        android:imeOptions="flagNoExtractUi"
+        android:inputType="textMultiLine|textNoSuggestions"
+        android:paddingLeft="52dp"
+        android:paddingTop="10dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="24dp"
+        android:scrollbarStyle="outsideOverlay"
+        android:scrollbars="vertical"
+        android:shadowColor="#00000000"
+        android:textColor="#D4D4D4"
+        android:textColorHint="#5C6370"
+        android:textSize="14sp" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/line" />
+
+    <!-- 输出面板 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="190dp"
+        android:background="@color/panel"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tv_out_title"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:background="@color/bar"
+            android:gravity="center_vertical"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="输出"
+            android:textColor="@color/text_dim"
+            android:textSize="11sp" />
+
+        <ScrollView
+            android:id="@+id/sv_output"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp">
+
+            <TextView
+                android:id="@+id/tv_output"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp"
+                android:paddingBottom="10dp"
+                android:textColor="#C9D1D9"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+        </ScrollView>
+    </LinearLayout>
+</LinearLayout>
