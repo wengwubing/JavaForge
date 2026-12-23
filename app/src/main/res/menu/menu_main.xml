@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
+        android:id="@+id/action_new_project"
+        android:title="新建项目" />
+    <item
+        android:id="@+id/action_git_clone"
+        android:title="从 Git 克隆（公开仓库）" />
+    <item
+        android:id="@+id/action_add_dep"
+        android:title="下载依赖到 libs/" />
+    <item
         android:id="@+id/action_new_file"
         android:title="新建文件" />
     <item
