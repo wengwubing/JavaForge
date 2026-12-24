@@ -10,8 +10,8 @@ android {
         applicationId "com.javforge.app"
         minSdk 26
         targetSdk 34
-        versionCode 13
-        versionName "1.6.0"
+        versionCode 16
+        versionName "1.6.3"
     }
 
     buildTypes {
@@ -38,88 +38,35 @@ android {
     }
 }
 
-// 1.6.0：内置 Java 编译（ECJ + D8 + dex 加载）已全部移除，编译统一交给 Termux 的真实 JDK / Gradle。
-// 这里只生成 IDE 补全 / import 判定所需的 java.* 编译桩 core-stubs.jar。
+// 1.6.0+：内置 ECJ/D8 已移除，这里只生成 IDE 索引用的 core-stubs.jar。
 tasks.register('prepareCompilerAssets') {
     group = 'build'
-    description = '只生成 IDE 索引用的 core-stubs.jar（java.* 桩），不再打包 ECJ/D8'
     def outRoot = layout.buildDirectory.dir('generated/compilerAssets').get().asFile
     inputs.file("$projectDir/compiler-stubs/java/lang/invoke/LambdaMetafactory.java")
     outputs.dir(outRoot)
     doLast {
-        def outDir = new File(outRoot, 'compiler')
-        outDir.mkdirs()
-        new File(outDir, 'toolchain.zip').delete()
-        new File(outDir, 'd8.zip').delete()
-
+        def outDir = new File(outRoot, 'compiler'); outDir.mkdirs()
+        new File(outDir, 'toolchain.zip').delete(); new File(outDir, 'd8.zip').delete()
         def sdkDir = android.sdkDirectory
-        def javaHome = System.getProperty('java.home')
-        def javacBin = new File(javaHome, 'bin/javac').absolutePath
+        def javacBin = new File(System.getProperty('java.home'), 'bin/javac').absolutePath
         def androidJar = new File(sdkDir, "platforms/android-${android.compileSdk}/android.jar")
-        if (!androidJar.exists()) {
-            throw new GradleException("找不到 android.jar：${androidJar}")
-        }
-
-        def baseStubs = new File(outRoot, 'base-stubs.jar')
-        if (baseStubs.exists()) baseStubs.delete()
+        def baseStubs = new File(outRoot, 'base-stubs.jar'); baseStubs.delete()
         def zis = new java.util.zip.ZipFile(androidJar)
         def zos = new java.util.zip.ZipOutputStream(new FileOutputStream(baseStubs))
-        try {
-            zis.entries().each { e ->
-                if (!e.isDirectory() && e.name.startsWith('java/') && e.name.endsWith('.class')) {
-                    zos.putNextEntry(new java.util.zip.ZipEntry(e.name))
-                    zos.write(zis.getInputStream(e).bytes)
-                    zos.closeEntry()
-                }
-            }
-        } finally {
-            zos.close()
-            zis.close()
-        }
-
-        def extraDir = new File(outRoot, 'extra-stubs')
-        extraDir.deleteDir()
-        extraDir.mkdirs()
-        exec {
-            commandLine javacBin, '-source', '8', '-target', '8', '-nowarn', '-proc:none',
-                    '-cp', baseStubs.absolutePath,
-                    '-d', extraDir.absolutePath,
-                    new File(projectDir, 'compiler-stubs/java/lang/invoke/LambdaMetafactory.java').absolutePath
-        }
-
-        def stubs = new File(outDir, 'core-stubs.jar')
-        if (stubs.exists()) stubs.delete()
+        try { zis.entries().each { e -> if (!e.isDirectory() && e.name.startsWith('java/') && e.name.endsWith('.class')) { zos.putNextEntry(new java.util.zip.ZipEntry(e.name)); zos.write(zis.getInputStream(e).bytes); zos.closeEntry() } } } finally { zos.close(); zis.close() }
+        def extraDir = new File(outRoot, 'extra-stubs'); extraDir.deleteDir(); extraDir.mkdirs()
+        exec { commandLine javacBin, '-source', '8', '-target', '8', '-nowarn', '-proc:none', '-cp', baseStubs.absolutePath, '-d', extraDir.absolutePath, new File(projectDir, 'compiler-stubs/java/lang/invoke/LambdaMetafactory.java').absolutePath }
+        def stubs = new File(outDir, 'core-stubs.jar'); stubs.delete()
         def zis2 = new java.util.zip.ZipFile(androidJar)
         def zos2 = new java.util.zip.ZipOutputStream(new FileOutputStream(stubs))
         try {
-            zis2.entries().each { e ->
-                if (!e.isDirectory() && e.name.startsWith('java/') && e.name.endsWith('.class')) {
-                    zos2.putNextEntry(new java.util.zip.ZipEntry(e.name))
-                    zos2.write(zis2.getInputStream(e).bytes)
-                    zos2.closeEntry()
-                }
-            }
-            extraDir.eachFileRecurse { f ->
-                if (f.isFile() && f.name.endsWith('.class')) {
-                    def rel = extraDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
-                    zos2.putNextEntry(new java.util.zip.ZipEntry(rel))
-                    zos2.write(f.bytes)
-                    zos2.closeEntry()
-                }
-            }
-        } finally {
-            zos2.close()
-            zis2.close()
-        }
-        println "compiler assets ready (stubs only): core-stubs.jar=${(int)(stubs.length()/1024)}KB"
+            zis2.entries().each { e -> if (!e.isDirectory() && e.name.startsWith('java/') && e.name.endsWith('.class')) { zos2.putNextEntry(new java.util.zip.ZipEntry(e.name)); zos2.write(zis2.getInputStream(e).bytes); zos2.closeEntry() } }
+            extraDir.eachFileRecurse { f -> if (f.isFile() && f.name.endsWith('.class')) { def rel = extraDir.toPath().relativize(f.toPath()).toString().replace('\\', '/'); zos2.putNextEntry(new java.util.zip.ZipEntry(rel)); zos2.write(f.bytes); zos2.closeEntry() } }
+        } finally { zos2.close(); zis2.close() }
     }
 }
 
 tasks.configureEach { t ->
-    if (t.name == 'prepareCompilerAssets') {
-        return
-    }
-    if (t.name.endsWith('Assets') || t.name.contains('Lint') || t.name.contains('lint')) {
-        t.dependsOn 'prepareCompilerAssets'
-    }
+    if (t.name == 'prepareCompilerAssets') return
+    if (t.name.endsWith('Assets') || t.name.contains('Lint') || t.name.contains('lint')) t.dependsOn 'prepareCompilerAssets'
 }

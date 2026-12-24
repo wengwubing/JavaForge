@@ -29,5 +29,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JavaForge-1.6.0-debug
+          name: JavaForge-1.6.3-debug
           path: app/build/outputs/apk/debug/*.apk
