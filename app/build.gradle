@@ -10,8 +10,8 @@ android {
         applicationId "com.javforge.app"
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName "1.3.0"
+        versionCode 13
+        versionName "1.6.0"
     }
 
     buildTypes {
@@ -38,90 +38,28 @@ android {
     }
 }
 
-configurations {
-    compilerLib {
-        transitive = false
-    }
-}
-
-dependencies {
-    // 内置 Java 编译器（Eclipse ECJ），只在构建期取 jar，运行期使用转换后的 dex
-    compilerLib 'org.eclipse.jdt:ecj:3.15.0'
-}
-
-def BT_VERSION = '34.0.0'
-def DX_BUILD_TOOLS_URL = 'https://dl.google.com/android/repository/build-tools_r28.0.2-linux.zip'
-
+// 1.6.0：内置 Java 编译（ECJ + D8 + dex 加载）已全部移除，编译统一交给 Termux 的真实 JDK / Gradle。
+// 这里只生成 IDE 补全 / import 判定所需的 java.* 编译桩 core-stubs.jar。
 tasks.register('prepareCompilerAssets') {
     group = 'build'
-    description = '生成设备端编译运行所需资源：toolchain.zip(ECJ+dx)、d8.zip(Gradle 同款 dexer)、core-stubs.jar(java.* 桩)'
+    description = '只生成 IDE 索引用的 core-stubs.jar（java.* 桩），不再打包 ECJ/D8'
     def outRoot = layout.buildDirectory.dir('generated/compilerAssets').get().asFile
     inputs.file("$projectDir/compiler-stubs/java/lang/invoke/LambdaMetafactory.java")
     outputs.dir(outRoot)
     doLast {
         def outDir = new File(outRoot, 'compiler')
         outDir.mkdirs()
+        new File(outDir, 'toolchain.zip').delete()
+        new File(outDir, 'd8.zip').delete()
 
         def sdkDir = android.sdkDirectory
-        def javaBin = new File(System.getProperty('java.home'), 'bin/java').absolutePath
-        def d8Jar34 = new File(sdkDir, "build-tools/${BT_VERSION}/lib/d8.jar")
-        if (!d8Jar34.exists()) {
-            throw new GradleException("找不到 d8.jar：${d8Jar34}，请确认已安装 Android SDK build-tools ${BT_VERSION}")
-        }
-
-        // 1) ECJ jar（来自 maven）
-        def ecjJar = configurations.compilerLib.resolve().find { it.name.startsWith('ecj') }
-        if (ecjJar == null) throw new GradleException('未能解析 ECJ 依赖')
-
-        // 2) build-tools 28 自带的 dx.jar 与 d8.jar（Java 8 级别字节码，更适合 ART；缓存到 gradle 目录）
-        def cacheDir = new File(gradle.gradleUserHomeDir, 'caches/javaforge')
-        cacheDir.mkdirs()
-        def btZip = new File(cacheDir, 'build-tools_r28.0.2-linux.zip')
-        if (!btZip.exists() || btZip.length() < 50_000_000L) {
-            println "下载 dx/d8 来源包: ${DX_BUILD_TOOLS_URL}"
-            new URL(DX_BUILD_TOOLS_URL).withInputStream { input -> btZip.withOutputStream { output -> output << input } }
-        }
-        def extractFromBt = { String entryName, String outName ->
-            def outJar = new File(cacheDir, outName)
-            if (!outJar.exists() || outJar.length() < 500_000L) {
-                def zf = new java.util.zip.ZipFile(btZip)
-                try {
-                    def entry = zf.getEntry(entryName)
-                    if (entry == null) throw new GradleException("build-tools 包内未找到 ${entryName}")
-                    outJar.withOutputStream { output -> output << zf.getInputStream(entry) }
-                } finally {
-                    zf.close()
-                }
-            }
-            return outJar
-        }
-        def dxJar = extractFromBt('android-9/lib/dx.jar', 'dx28.jar')
-        def d8Jar28 = extractFromBt('android-9/lib/d8.jar', 'd8_28.jar')
-
-        def runD8 = { File outZip, List<File> inputs ->
-            if (outZip.exists()) outZip.delete()
-            def result = exec {
-                commandLine([javaBin, '-Xmx1280m', '-cp', d8Jar34.absolutePath, 'com.android.tools.r8.D8',
-                             '--release', '--min-api', '26', '--output', outZip.absolutePath] + inputs.collect { it.absolutePath })
-                ignoreExitValue = true
-            }
-            if (result.exitValue != 0 || !outZip.exists()) {
-                throw new GradleException("d8 转 dex 失败(${outZip.name})，exit=${result.exitValue}")
-            }
-        }
-
-        // 3) toolchain.zip：ECJ + dx 的 dex（D8 不可用时回退用）
-        def toolchainZip = new File(outDir, 'toolchain.zip')
-        runD8(toolchainZip, [ecjJar, dxJar])
-
-        // 3b) d8.zip：把 build-tools 28 的 d8 自身转成设备可加载的 dex（Gradle 同款 dexer，支持 Java 8 脱糖）
-        def d8Zip = new File(outDir, 'd8.zip')
-        if (!d8Zip.exists() || d8Zip.lastModified() < d8Jar28.lastModified()) {
-            runD8(d8Zip, [d8Jar28])
-        }
-
-        // 4) 从 android.jar 裁剪出只含 java.* 的编译桩，再补上 LambdaMetafactory 桩
+        def javaHome = System.getProperty('java.home')
+        def javacBin = new File(javaHome, 'bin/javac').absolutePath
         def androidJar = new File(sdkDir, "platforms/android-${android.compileSdk}/android.jar")
+        if (!androidJar.exists()) {
+            throw new GradleException("找不到 android.jar：${androidJar}")
+        }
+
         def baseStubs = new File(outRoot, 'base-stubs.jar')
         if (baseStubs.exists()) baseStubs.delete()
         def zis = new java.util.zip.ZipFile(androidJar)
@@ -138,17 +76,17 @@ tasks.register('prepareCompilerAssets') {
             zos.close()
             zis.close()
         }
+
         def extraDir = new File(outRoot, 'extra-stubs')
         extraDir.deleteDir()
         extraDir.mkdirs()
         exec {
-            commandLine javaBin, '-cp', ecjJar.absolutePath, 'org.eclipse.jdt.internal.compiler.batch.Main',
-                    '-source', '1.8', '-target', '1.8', '-nowarn', '-proc:none',
-                    '-bootclasspath', baseStubs.absolutePath,
+            commandLine javacBin, '-source', '8', '-target', '8', '-nowarn', '-proc:none',
+                    '-cp', baseStubs.absolutePath,
                     '-d', extraDir.absolutePath,
                     new File(projectDir, 'compiler-stubs/java/lang/invoke/LambdaMetafactory.java').absolutePath
         }
-        // 一次性写出干净的 core-stubs.jar = android.jar 的 java/** + 编译好的桩类
+
         def stubs = new File(outDir, 'core-stubs.jar')
         if (stubs.exists()) stubs.delete()
         def zis2 = new java.util.zip.ZipFile(androidJar)
@@ -173,8 +111,7 @@ tasks.register('prepareCompilerAssets') {
             zos2.close()
             zis2.close()
         }
-
-        println "compiler assets ready: toolchain.zip=${(int)(toolchainZip.length()/1024)}KB, d8.zip=${(int)(d8Zip.length()/1024)}KB, core-stubs.jar=${(int)(stubs.length()/1024)}KB, stubs entries=${new java.util.zip.ZipFile(stubs).size()}"
+        println "compiler assets ready (stubs only): core-stubs.jar=${(int)(stubs.length()/1024)}KB"
     }
 }
 

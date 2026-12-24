@@ -26,31 +26,8 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Run core verifier
-        run: |
-          mkdir -p verifier-out
-          javac -encoding UTF-8 -d verifier-out \
-            app/src/main/java/com/javforge/app/core/FileUtils.java \
-            app/src/main/java/com/javforge/app/core/GitClient.java \
-            app/src/main/java/com/javforge/app/core/CompilerCore.java \
-            app/src/main/java/com/javforge/app/core/GradleSupport.java \
-            app/src/main/java/com/javforge/app/core/JavaLint.java \
-            app/src/main/java/com/javforge/app/core/ImportHelper.java \
-            app/src/main/java/com/javforge/app/core/JavaCompletion.java \
-            app/src/main/java/com/javforge/app/core/Folding.java \
-            tools/Verifier.java
-          ECJ=$(find ~/.gradle/caches/modules-2 -name 'ecj-*.jar' | head -1)
-          CACHE=~/.gradle/caches/javaforge
-          java -cp verifier-out Verifier \
-            --ecj "$ECJ" \
-            --dx "$CACHE/dx28.jar" \
-            --d8 "$CACHE/d8_28.jar" \
-            --stubs app/build/generated/compilerAssets/compiler/core-stubs.jar \
-            --work /tmp/jf-verify \
-            --repo https://github.com/wengwubing/JavaForge.git
-
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JavaForge-1.3.0-debug
+          name: JavaForge-1.6.0-debug
           path: app/build/outputs/apk/debug/*.apk
