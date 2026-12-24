@@ -5,7 +5,6 @@
     android:background="@color/editor_bg"
     android:orientation="vertical">
 
-    <!-- 顶部栏：返回 / 文件名 / 撤销 重做 保存 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="54dp"
@@ -79,7 +78,6 @@
             android:textColor="@color/accent" />
     </LinearLayout>
 
-    <!-- 操作栏：编译 / 运行 / 停止 / 清空输出 / 自动换行 -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -98,13 +96,13 @@
             <TextView
                 android:id="@+id/btn_compile"
                 style="@style/BarButton"
-                android:text="编译" />
+                android:text="Termux编译" />
 
             <TextView
                 android:id="@+id/btn_run"
                 style="@style/BarButton"
                 android:background="@drawable/bg_btn"
-                android:text="▶ 运行"
+                android:text="▶ Termux运行"
                 android:textColor="@color/accent" />
 
             <TextView
@@ -122,6 +120,11 @@
                 android:id="@+id/btn_wrap"
                 style="@style/BarButton"
                 android:text="换行:关" />
+
+            <TextView
+                android:id="@+id/btn_output"
+                style="@style/BarButton"
+                android:text="输出:开" />
 
             <TextView
                 android:id="@+id/btn_lint"
@@ -152,10 +155,29 @@
                 android:id="@+id/btn_find"
                 style="@style/BarButton"
                 android:text="查找替换" />
+
+            <TextView
+                android:id="@+id/btn_outline"
+                style="@style/BarButton"
+                android:text="结构" />
+
+            <TextView
+                android:id="@+id/btn_def"
+                style="@style/BarButton"
+                android:text="跳定义" />
+
+            <TextView
+                android:id="@+id/btn_refs"
+                style="@style/BarButton"
+                android:text="引用" />
+
+            <TextView
+                android:id="@+id/btn_termux_setup"
+                style="@style/BarButton"
+                android:text="桥接设置" />
         </LinearLayout>
     </HorizontalScrollView>
 
-    <!-- 实时提示条：语法问题 / 未导入的类（点击查看详情） -->
     <TextView
         android:id="@+id/tv_diag"
         android:layout_width="match_parent"
@@ -178,7 +200,6 @@
         android:layout_height="1dp"
         android:background="@color/line" />
 
-    <!-- 编辑器 -->
     <com.javforge.app.ui.CodeEditText
         android:id="@+id/editor"
         android:layout_width="match_parent"
@@ -205,8 +226,8 @@
         android:layout_height="1dp"
         android:background="@color/line" />
 
-    <!-- 输出面板 -->
     <LinearLayout
+        android:id="@+id/output_panel"
         android:layout_width="match_parent"
         android:layout_height="190dp"
         android:background="@color/panel"
